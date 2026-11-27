@@ -1,5 +1,31 @@
 # @skill-set/cli
 
+## 0.10.0
+
+### Minor Changes
+
+- e43f344: Trusted sources. `skill-set trust <source>` records a host, or a host and owner on GitHub, in a user-level `trusted-sources.json`; `add` then fetches from it without asking, and follows redirects to it. `trust --list` and `trust --remove <source>` manage the entries.
+
+  The dry-run `trust` payload gains the state `trusted`, with `scope` naming the matched entry. The `ERR_SKILLSET_CONFIRM_REQUIRED` hint now also suggests the `trust` command. Nothing else about `add` changes for a user with no trust store: an unrecognised host is still confirmed before any fetch, dry run or not. A malformed store file fails `trust` and `add` from an unrecognised host with `ERR_SKILLSET_INVALID_TRUST_STORE`; `add` from a built-in provider warns and ignores it.
+
+## 0.9.0
+
+### Minor Changes
+
+- 14dad56: `add --dry-run --json` returns a richer payload. Beside the existing `name`, `dryRun`, `wouldInstall` and `wouldVerify`, it now carries the manifest's `version`, `description`, `author` and `homepage` (each only when present), `members` (each locator split into `{ locator, source, skill?, ref? }`, in manifest order), `verification` (`{ hash?, authorLock?, plan }`, where `plan` is `hash`, `sidecar`, `both` or `none`) and `trust` (`{ state, host?, owner? }`, where `state` is `allowlisted`, `confirmed` or `local`, and `owner` is set for a GitHub host). Existing fields are unchanged. `ERR_SKILLSET_CONFIRM_REQUIRED` for an unrecognised host now includes `data.host`; when it is raised is unchanged. The human dry-run output says so when nothing would be verified. See `docs/embedding.md` for the payload.
+
+## 0.8.0
+
+### Minor Changes
+
+- d5abe6c: Add `--progress`: live NDJSON progress events on stderr, one object per line, shaped `{"v":1,"at":"<ISO timestamp>","event":"<name>", ...fields}`. `add` and `install` report the manifest fetch, the author-lock check, each member's start, captured `skills` output, result or skip, verification, and the lock and page writes; `update` and `remove` report per-member results; every command ends with `done {ok, code?}` mirroring the `--json` envelope. stdout is untouched, so `--json --progress` still yields exactly one JSON object there, and without the flag nothing changes. Events are emitted through `ui.progress()`, a no-op unless the flag is set, and the event union is a zod schema in `src/progress.ts`. Chosen over streaming on stdout so existing `--json` consumers keep a single parseable document. See `docs/embedding.md` for the event list.
+
+## 0.7.0
+
+### Minor Changes
+
+- d6253a0: Honour `SKILL_SET_UPSTREAM_SKILLS_BIN` to run a vendored `skills` CLI instead of `npx`. Set it to the `bin/cli.mjs` of an installed `skills` package; the nearest `package.json` must match the pinned name and version, otherwise `add` and `install` fail with `ERR_SKILLSET_UPSTREAM_MISMATCH` before anything is fetched, written or spawned. It runs under `process.execPath`, so an Electron-as-Node embedder's child inherits `ELECTRON_RUN_AS_NODE`. Unset, every invocation is unchanged. Upstream launch and checking now live on one `UpstreamSpec` (`skillsUpstream`), the shape a second upstream would implement.
+
 ## 0.6.0
 
 ### Minor Changes

@@ -13,6 +13,8 @@ The `skill-set` CLI installs a set's declared skills and verifies the installed 
 
 **Status:** the [format spec](spec/draft/README.md) is a draft and the CLI is pre-1.0; minor versions may still include breaking changes until 1.0.
 
+Building on top of the CLI? Developer notes live in [`docs/`](docs), starting with [embedding the CLI in your app](docs/embedding.md).
+
 ## Why skill-sets?
 
 It takes many skills to do a task well — a skill-set makes grouping and sharing them a first-class, verifiable artifact:
@@ -69,7 +71,8 @@ Publish the manifest and lock anywhere HTTPS-reachable (`share` exports both), a
 | `verify [<set>] [--frozen]` | Verify installed content against each set lock (frozen: require the lock) |
 | `update <set>` | Update members via the skills CLI, then re-lock |
 | `remove <set>` | Remove a set definition, optionally remove skills not otherwise in use |
-| `report [--last] [--title <t>]` | Prefill a GitHub issue for a CLI problem; sends nothing |
+| `trust <source> \| --list \| --remove <source>` | Trust a manifest source, so add fetches from it without asking |
+| `report [--last] [--title <t>] [--security]` | Prefill a GitHub issue for a CLI problem; sends nothing |
 
 Every command takes `--json` (one machine-readable JSON object on stdout), `--yes`, and `--dry-run`. Exit codes: `0` ok · `1` error · `2` usage · `3` drift · `4` conflict.
 

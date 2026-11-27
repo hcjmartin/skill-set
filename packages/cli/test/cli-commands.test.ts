@@ -2,14 +2,16 @@ import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_DIRECTORY, expandAddSource } from '../src/commands/add.ts'
 import { INDEX_FILENAME } from '../src/generate.ts'
 import { setHash } from '../src/hash.ts'
 import { createSetLock, parseSetLock, serializeSetLock } from '../src/lock.ts'
+import { progressEventSchema, UPSTREAM_TAIL_BYTES } from '../src/progress.ts'
 import { SETS_DIR } from '../src/project.ts'
-import { SKILLS_DIR, type CommandRunner } from '../src/resolver.ts'
+import { SKILLS_BIN_ENV, SKILLS_DIR, type CommandRunner } from '../src/resolver.ts'
 import { run, type RunOverrides } from '../src/run.ts'
+import { CONFIG_DIR_ENV, saveTrustStore, TRUST_STORE_FILENAME } from '../src/trust.ts'
 import type { Writer } from '../src/ui.ts'
 
 // End-to-end command tests over real tmp projects, hermetic via a stateful fake of the
@@ -645,6 +647,114 @@ describe('add — trusted-host allowlist', () => {
     expect(code).toBe(0)
     expect(fetched).toEqual([unknownUrl, 'https://unknown-origin.invalid/unknown-set.skill-set.lock.json'])
     expect(existsSync(join(cwd, SETS_DIR, 'unknown-set'))).toBe(true)
+  })
+})
+
+describe('add — trusted sources store', () => {
+  const body = (name: string) =>
+    `${JSON.stringify({ name, version: '1.0.0', description: 'A set.', skills: ['hcjmartin/gamma-repo@gamma'] }, null, 2)}\n`
+  const previous = process.env[CONFIG_DIR_ENV]
+  afterEach(() => {
+    if (previous === undefined) delete process.env[CONFIG_DIR_ENV]
+    else process.env[CONFIG_DIR_ENV] = previous
+  })
+
+  function trusting(sources: Array<{ host: string; owner?: string }>): void {
+    const dir = project()
+    process.env[CONFIG_DIR_ENV] = dir
+    const saved = saveTrustStore({ version: 1, sources: sources.map((s) => ({ ...s, addedAt: '2026-11-11T00:00:00.000Z' })) })
+    expect(saved.ok).toBe(true)
+  }
+
+  function serving(url: string, name: string): { fetcher: RunOverrides['fetcher']; fetched: string[] } {
+    const fetched: string[] = []
+    const fetcher: RunOverrides['fetcher'] = async (requested: string) => {
+      fetched.push(requested)
+      return requested === url
+        ? { ok: true as const, data: body(name) }
+        : { ok: false as const, error: new Error('unexpected url') as never }
+    }
+    return { fetcher, fetched }
+  }
+
+  it('a trusted host needs no --yes for the host: one answer covers the install confirm', async () => {
+    trusting([{ host: 'sets.example.test' }])
+    const cwd = project()
+    const url = 'https://sets.example.test/trusted-set.skill-set.json'
+    const { fetcher, fetched } = serving(url, 'trusted-set')
+    const { code } = await cli(cwd, fakeSkills(cwd), ['add', url], { fetcher, confirmAnswers: [true] })
+    expect(code).toBe(0)
+    expect(fetched[0]).toBe(url)
+    expect(existsSync(join(cwd, SETS_DIR, 'trusted-set'))).toBe(true)
+  })
+
+  it('an owner entry trusts that GitHub owner only', async () => {
+    trusting([{ host: 'raw.githubusercontent.com', owner: 'HCJMartin' }])
+    const mine = 'https://raw.githubusercontent.com/hcjmartin/sets/main/owner-set.skill-set.json'
+    const cwd = project()
+    const ok = serving(mine, 'owner-set')
+    expect((await cli(cwd, fakeSkills(cwd), ['add', mine], { fetcher: ok.fetcher, confirmAnswers: [true] })).code).toBe(0)
+
+    const theirs = 'https://raw.githubusercontent.com/someone-else/sets/main/other-set.skill-set.json'
+    const other = project()
+    const refused = serving(theirs, 'other-set')
+    const { code, err } = await cli(other, fakeSkills(other), ['add', theirs], { fetcher: refused.fetcher })
+    expect(code).toBe(2)
+    expect(err).toContain('skill-set trust raw.githubusercontent.com/someone-else')
+    expect(refused.fetched).toEqual([])
+  })
+
+  it('dry run reports a store match as "trusted" with the matched scope', async () => {
+    trusting([{ host: 'sets.example.test' }, { host: 'raw.githubusercontent.com', owner: 'hcjmartin' }])
+    const cwd = project()
+    const url = 'https://sets.example.test/trusted-set.skill-set.json'
+    const host = await cli(cwd, fakeSkills(cwd), ['add', url, '--dry-run', '--json'], { fetcher: serving(url, 'trusted-set').fetcher })
+    expect((JSON.parse(host.out) as { data: { trust: unknown } }).data.trust).toEqual({
+      state: 'trusted',
+      host: 'sets.example.test',
+      scope: 'sets.example.test',
+    })
+
+    const gh = 'https://raw.githubusercontent.com/HCJMartin/sets/main/owner-set.skill-set.json'
+    const owner = await cli(cwd, fakeSkills(cwd), ['add', gh, '--dry-run', '--json'], { fetcher: serving(gh, 'owner-set').fetcher })
+    expect((JSON.parse(owner.out) as { data: { trust: unknown } }).data.trust).toEqual({
+      state: 'trusted',
+      host: 'raw.githubusercontent.com',
+      owner: 'HCJMartin',
+      scope: 'raw.githubusercontent.com/hcjmartin',
+    })
+    expect(existsSync(join(cwd, SETS_DIR))).toBe(false)
+  })
+
+  it('a malformed store stops add from an unrecognised host before any fetch', async () => {
+    const dir = project()
+    process.env[CONFIG_DIR_ENV] = dir
+    writeFileSync(join(dir, TRUST_STORE_FILENAME), '{"version":1,"sources":"nope"}')
+    const cwd = project()
+    const url = 'https://sets.example.test/trusted-set.skill-set.json'
+    const { fetcher, fetched } = serving(url, 'trusted-set')
+    const { code, out } = await cli(cwd, fakeSkills(cwd), ['add', url, '--yes', '--json'], { fetcher })
+    expect(code).toBe(1)
+    expect((JSON.parse(out) as { error: { code: string } }).error.code).toBe('ERR_SKILLSET_INVALID_TRUST_STORE')
+    expect(fetched).toEqual([])
+  })
+
+  it('a malformed store warns once and is ignored for a built-in provider', async () => {
+    const dir = project()
+    process.env[CONFIG_DIR_ENV] = dir
+    const storePath = join(dir, TRUST_STORE_FILENAME)
+    writeFileSync(storePath, '{ nope')
+    const cwd = project()
+    const url = `${DEFAULT_DIRECTORY}/trusted-set/trusted-set.skill-set.json`
+    const { fetcher, fetched } = serving(url, 'trusted-set')
+    const { code, out, err } = await cli(cwd, fakeSkills(cwd), ['add', url, '--dry-run', '--json'], { fetcher })
+    expect(code).toBe(0)
+    expect(fetched).toEqual([url])
+    expect((JSON.parse(out) as { data: { trust: unknown } }).data.trust).toEqual({ state: 'allowlisted', host: 'skill-sets.md' })
+    expect(err).toContain(`warning: ignoring the trusted sources file at ${storePath}`)
+    expect(err).toContain('Delete it to clear this warning.')
+    expect(err.match(/warning: ignoring/g)).toHaveLength(1)
+    expect(readFileSync(storePath, 'utf8')).toBe('{ nope')
   })
 })
 
@@ -1813,5 +1923,411 @@ describe('reserved skill name — the set-definitions directory is never a skill
     expect(code).toBe(0)
     expect(existsSync(join(cwd, SKILLS_DIR, 'skill-set', 'SKILL.md'))).toBe(true)
     expect(existsSync(join(cwd, SETS_DIR, 'tooling', 'tooling.skill-set.json'))).toBe(true)
+  })
+})
+
+describe('upstream override', () => {
+  afterEach(() => vi.unstubAllEnvs())
+  const url = 'https://skill-set.md/ovr.skill-set.json'
+  const manifest = `${JSON.stringify({ name: 'ovr', version: '1.0.0', skills: ['hcjmartin/alpha-repo@alpha'] })}\n`
+  const fetcher = async (u: string) =>
+    u === url ? { ok: true as const, data: manifest } : { ok: false as const, error: new Error('unexpected url') as never }
+  /** A vendored `skills` package at the wrong version, as an embedder misconfiguration would present it. */
+  function wrongVendoredBin(): string {
+    const root = project()
+    const pkg = join(root, 'node_modules', 'skills')
+    mkdirSync(join(pkg, 'bin'), { recursive: true })
+    writeFileSync(join(pkg, 'bin', 'cli.mjs'), '')
+    writeFileSync(join(pkg, 'package.json'), JSON.stringify({ name: 'skills', version: '0.0.1' }))
+    return join(pkg, 'bin', 'cli.mjs')
+  }
+
+  it('add fails before fetching, writing or spawning when the override is wrong', async () => {
+    const cwd = project()
+    const fake = fakeSkills(cwd)
+    vi.stubEnv(SKILLS_BIN_ENV, wrongVendoredBin())
+    const { code, out } = await cli(cwd, fake, ['add', url, '--yes', '--json'], { fetcher })
+    expect(code).toBe(1)
+    const envelope = JSON.parse(out) as { ok: boolean; error: { code: string; message: string } }
+    expect(envelope.error.code).toBe('ERR_SKILLSET_UPSTREAM_MISMATCH')
+    expect(envelope.error.message).toContain('skills@0.0.1')
+    expect(existsSync(join(cwd, SETS_DIR))).toBe(false)
+    expect(fake.calls).toEqual([])
+  })
+
+  it('install fails before any spawn when the override is wrong', async () => {
+    const cwd = project()
+    const fake = fakeSkills(cwd)
+    await cli(cwd, fake, ['init', 'ovr', 'hcjmartin/alpha-repo@alpha'])
+    const spawnsBefore = fake.calls.length
+    vi.stubEnv(SKILLS_BIN_ENV, wrongVendoredBin())
+    const { code, out } = await cli(cwd, fake, ['install', 'ovr', '--json'])
+    expect(code).toBe(1)
+    expect((JSON.parse(out) as { error: { code: string } }).error.code).toBe('ERR_SKILLSET_UPSTREAM_MISMATCH')
+    expect(fake.calls.length).toBe(spawnsBefore)
+  })
+})
+
+describe('--progress events', () => {
+  const manifestUrl = 'https://skill-set.md/duo.skill-set.json'
+  const sidecarUrl = 'https://skill-set.md/duo.skill-set.lock.json'
+  const alpha = 'hcjmartin/alpha-repo@alpha'
+  const gamma = 'hcjmartin/gamma-repo@gamma'
+  const duoManifest = `${JSON.stringify({ name: 'duo', version: '1.2.0', skills: [alpha, gamma] }, null, 2)}\n`
+  const hashes = { [alpha]: installedSkillHash('alpha'), [gamma]: installedSkillHash('gamma') }
+  const duoLock = serializeSetLock(
+    createSetLock('duo', '1.2.0', {
+      [alpha]: { skill: 'alpha', computedHash: hashes[alpha] },
+      [gamma]: { skill: 'gamma', computedHash: hashes[gamma] },
+    }),
+  )
+  const fetcher: RunOverrides['fetcher'] = async (url: string) => {
+    const map: Record<string, string> = { [manifestUrl]: duoManifest, [sidecarUrl]: duoLock }
+    return url in map ? { ok: true as const, data: map[url]! } : { ok: false as const, error: new Error('unexpected url') as never }
+  }
+  const upstreamText = ['Resolving source', 'Finding skills', 'Checking agents', 'Installing files', 'Updating lock'].join('\n')
+
+  /** Every stderr line must be a schema-valid event; returns them without the envelope fields. */
+  function events(err: string): Array<Record<string, unknown>> {
+    return err
+      .split('\n')
+      .filter((line) => line !== '')
+      .map((line) => {
+        const { v, at, ...rest } = progressEventSchema.parse(JSON.parse(line))
+        expect(v).toBe(1)
+        expect(new Date(at).toISOString()).toBe(at)
+        return rest
+      })
+  }
+
+  it('parses as a global flag: no usage error, and a final done event mirrors the envelope', async () => {
+    const cwd = project()
+    const { code, out, err } = await cli(cwd, fakeSkills(cwd), ['bogus', '--progress', '--json'])
+    expect(code).toBe(2)
+    const envelope = JSON.parse(out) as { error: { code: string; message: string } }
+    expect(envelope.error.message).toBe('Unknown command "bogus"')
+    expect(events(err)).toEqual([{ event: 'done', ok: false, code: envelope.error.code }])
+  })
+
+  it('a scripted add emits the ordered event stream, and stdout still holds exactly one JSON object', async () => {
+    const cwd = project()
+    const fake = fakeSkills(cwd)
+    const { code, out, err } = await cli(cwd, fake, ['add', manifestUrl, '--yes', '--json', '--progress'], { fetcher })
+    expect(code).toBe(0)
+    expect(events(err)).toEqual([
+      { event: 'manifest:fetching', source: manifestUrl },
+      { event: 'manifest:fetched', name: 'duo', version: '1.2.0', members: 2 },
+      { event: 'lock:checking', url: sidecarUrl },
+      { event: 'lock:found', url: sidecarUrl },
+      { event: 'set:written', path: `${SETS_DIR}/duo/duo.skill-set.json` },
+      { event: 'member:start', locator: alpha, index: 1, total: 2 },
+      { event: 'upstream:output', locator: alpha, text: `${upstreamText}\nInstalled alpha` },
+      { event: 'member:done', locator: alpha, skill: 'alpha', computedHash: hashes[alpha] },
+      { event: 'member:start', locator: gamma, index: 2, total: 2 },
+      { event: 'upstream:output', locator: gamma, text: `${upstreamText}\nInstalled gamma` },
+      { event: 'member:done', locator: gamma, skill: 'gamma', computedHash: hashes[gamma] },
+      { event: 'verify:start' },
+      { event: 'verify:done', verifiedAgainst: 'sidecar' },
+      { event: 'lock:written', path: `${SETS_DIR}/duo/duo.skill-set.lock.json` },
+      { event: 'pages:built' },
+      { event: 'done', ok: true },
+    ])
+    expect(out.endsWith('\n')).toBe(true)
+    expect(out.trimEnd().split('\n')).toHaveLength(1)
+    const envelope = JSON.parse(out) as { ok: boolean; command: string; data: { verified: string } }
+    expect(envelope).toMatchObject({ ok: true, command: 'add', data: { verified: 'sidecar' } })
+  })
+
+  it('emits nothing without the flag', async () => {
+    const cwd = project()
+    const { code, out, err } = await cli(cwd, fakeSkills(cwd), ['add', manifestUrl, '--yes', '--json'], { fetcher })
+    expect(code).toBe(0)
+    expect(err).toBe('')
+    expect(out.trimEnd().split('\n')).toHaveLength(1)
+  })
+
+  it('works without --json: events on stderr, human output unchanged on stdout', async () => {
+    const plain = project()
+    const withFlag = project()
+    const baseline = await cli(plain, fakeSkills(plain), ['add', manifestUrl, '--yes'], { fetcher })
+    const { code, out, err } = await cli(withFlag, fakeSkills(withFlag), ['add', manifestUrl, '--yes', '--progress'], { fetcher })
+    expect(code).toBe(0)
+    expect(out).toBe(baseline.out)
+    expect(baseline.err).toBe('')
+    const seen = events(err).map((e) => e.event)
+    expect(seen[0]).toBe('manifest:fetching')
+    expect(seen.at(-1)).toBe('done')
+  })
+
+  it('add with no author lock and no pin reports lock:absent and verify:done null', async () => {
+    const cwd = project()
+    const onlyManifest: RunOverrides['fetcher'] = async (url) =>
+      url === manifestUrl ? { ok: true as const, data: duoManifest } : { ok: false as const, error: new Error('unexpected url') as never }
+    const { err } = await cli(cwd, fakeSkills(cwd), ['add', manifestUrl, '--yes', '--json', '--progress'], { fetcher: onlyManifest })
+    const seen = events(err)
+    expect(seen).toContainEqual({ event: 'lock:absent' })
+    expect(seen).toContainEqual({ event: 'verify:done', verifiedAgainst: null })
+    expect(seen.map((e) => e.event)).not.toContain('lock:written')
+  })
+
+  it('install reports skipped and failed members, with the failure code on done', async () => {
+    const cwd = project()
+    const fake = fakeSkills(cwd)
+    await cli(cwd, fake, ['init', 'duo', alpha, gamma])
+    await cli(cwd, fake, ['install', 'duo'])
+    await cli(cwd, fake, ['lock', 'duo'])
+    rmSync(join(cwd, SKILLS_DIR, 'gamma'), { recursive: true, force: true })
+    // gamma's reinstall fails with noisy, oversized terminal output.
+    const noisy = `${'x'.repeat(5000)}\n\u001b[31mé boom\u001b[0m\n`
+    const runner: CommandRunner = async (command, args, opts) =>
+      args.includes('gamma') ? { ok: true, data: { exitCode: 1, stdout: '[]', stderr: noisy } } : fake.runner(command, args, opts)
+    const { code, out, err } = await cli(cwd, fake, ['install', 'duo', '--json', '--progress'], { runner })
+    expect(code).toBe(1)
+    const seen = events(err)
+    const output = seen.find((e) => e.event === 'upstream:output') as { text: string }
+    expect(Buffer.byteLength(output.text)).toBe(UPSTREAM_TAIL_BYTES)
+    expect(output.text.endsWith('\né boom')).toBe(true)
+    const failure = (JSON.parse(out) as { error: { code: string; data: { failed: Array<{ code: string; message: string }> } } }).error
+    expect(seen.filter((e) => e.event !== 'upstream:output')).toEqual([
+      { event: 'member:skipped', locator: alpha },
+      { event: 'member:start', locator: gamma, index: 2, total: 2 },
+      { event: 'member:failed', locator: gamma, code: failure.data.failed[0]!.code, message: failure.data.failed[0]!.message },
+      { event: 'done', ok: false, code: failure.code },
+    ])
+  })
+
+  it('a dry run emits no member events', async () => {
+    const cwd = project()
+    const fake = fakeSkills(cwd)
+    await cli(cwd, fake, ['init', 'duo', alpha, gamma])
+    const { err } = await cli(cwd, fake, ['install', 'duo', '--dry-run', '--json', '--progress'])
+    expect(events(err)).toEqual([{ event: 'done', ok: true }])
+  })
+
+  it('update and remove report member events and done', async () => {
+    const cwd = project()
+    const fake = fakeSkills(cwd)
+    await cli(cwd, fake, ['init', 'duo', alpha, gamma])
+    await cli(cwd, fake, ['install', 'duo'])
+    await cli(cwd, fake, ['lock', 'duo'])
+
+    const updated = await cli(cwd, fake, ['update', 'duo', '--json', '--progress'])
+    expect(updated.code).toBe(0)
+    const lock = parseSetLock(readFileSync(join(cwd, SETS_DIR, 'duo', 'duo.skill-set.lock.json'), 'utf8'))
+    if (!lock.ok) throw lock.error
+    const after = { [alpha]: lock.data.skills[alpha]!.computedHash, [gamma]: lock.data.skills[gamma]!.computedHash }
+    expect(after[alpha]).not.toBe(hashes[alpha])
+    expect(events(updated.err)).toEqual([
+      { event: 'member:start', locator: alpha, index: 1, total: 2 },
+      { event: 'member:start', locator: gamma, index: 2, total: 2 },
+      { event: 'member:done', locator: alpha, skill: 'alpha', computedHash: after[alpha] },
+      { event: 'member:done', locator: gamma, skill: 'gamma', computedHash: after[gamma] },
+      { event: 'lock:written', path: `${SETS_DIR}/duo/duo.skill-set.lock.json` },
+      { event: 'pages:built' },
+      { event: 'done', ok: true },
+    ])
+
+    // A sibling set shares alpha, so remove keeps it and removes only gamma.
+    await cli(cwd, fake, ['init', 'solo', alpha])
+    const removed = await cli(cwd, fake, ['remove', 'duo', '--yes', '--json', '--progress'])
+    expect(removed.code).toBe(0)
+    expect(events(removed.err)).toEqual([
+      { event: 'member:skipped', locator: alpha },
+      { event: 'member:start', locator: gamma, index: 2, total: 2 },
+      { event: 'member:done', locator: gamma, skill: 'gamma', computedHash: after[gamma] },
+      { event: 'done', ok: true },
+    ])
+  })
+
+  it('flags after -- still pass through to upstream instead of enabling progress', async () => {
+    const cwd = project()
+    const fake = fakeSkills(cwd)
+    await cli(cwd, fake, ['init', 'duo', alpha])
+    const { err } = await cli(cwd, fake, ['install', 'duo', '--json', '--', '--progress'])
+    expect(err).toBe('')
+    expect(fake.calls.at(-1)).toContain('--progress')
+  })
+})
+
+describe('add --dry-run --json payload', () => {
+  const HASH = 'a'.repeat(64)
+
+  interface DryRunData {
+    members: Array<{ locator: string; source: string; skill?: string; ref?: string }>
+    verification: { hash?: string; authorLock?: string; plan: string }
+    trust: { state: string; host?: string; owner?: string }
+  }
+
+  // Tracks every fetch, so a dry run can be shown to read the manifest and nothing else.
+  async function dryRun(
+    source: string,
+    manifest: Record<string, unknown> | undefined,
+    flags: string[] = [],
+  ): Promise<{ code: number; envelope: { ok: boolean; data: DryRunData & Record<string, unknown>; error?: { code: string; data: unknown } }; fetched: string[] }> {
+    const cwd = project()
+    const fake = fakeSkills(cwd)
+    const fetched: string[] = []
+    const fetcher: RunOverrides['fetcher'] = async (url: string) => {
+      fetched.push(url)
+      return manifest === undefined
+        ? { ok: false as const, error: new Error('unexpected url') as never }
+        : { ok: true as const, data: JSON.stringify(manifest) }
+    }
+    const { code, out } = await cli(cwd, fake, ['add', source, '--dry-run', '--json', ...flags], { fetcher })
+    expect(fake.calls).toHaveLength(0)
+    expect(existsSync(join(cwd, SETS_DIR))).toBe(false)
+    return { code, envelope: JSON.parse(out) as never, fetched }
+  }
+
+  function localManifest(filename: string, manifest: Record<string, unknown>): string {
+    const path = join(project(), filename)
+    writeFileSync(path, JSON.stringify(manifest))
+    return path
+  }
+
+  const minimal = { name: 'bare', version: '0.1.0', skills: ['hcjmartin/gamma-repo@gamma'] }
+
+  it('returns the full payload for a manifest with every optional field', async () => {
+    const url = 'https://skill-set.md/full.skill-set.json'
+    const author = { name: 'Harry Martin', url: 'https://example.com/harry', organization: 'Flocker', uri: 'https://example.com/id' }
+    const skills = ['hcjmartin/gamma-repo@gamma', 'hcjmartin/tools#v1.2.0', 'hcjmartin/mono@delta#main', 'hcjmartin/solo']
+    const { code, envelope, fetched } = await dryRun(
+      url,
+      { name: 'full', version: '2.3.4', description: 'Everything set.', author, homepage: 'https://example.com/full', skills },
+      ['--hash', `sha256:${HASH}`],
+    )
+    expect(code).toBe(0)
+    expect(fetched).toEqual([url])
+    expect(envelope.data).toEqual({
+      name: 'full',
+      version: '2.3.4',
+      description: 'Everything set.',
+      author,
+      homepage: 'https://example.com/full',
+      dryRun: true,
+      wouldInstall: skills,
+      members: [
+        { locator: 'hcjmartin/gamma-repo@gamma', source: 'hcjmartin/gamma-repo', skill: 'gamma' },
+        { locator: 'hcjmartin/tools#v1.2.0', source: 'hcjmartin/tools', ref: 'v1.2.0' },
+        { locator: 'hcjmartin/mono@delta#main', source: 'hcjmartin/mono', skill: 'delta', ref: 'main' },
+        { locator: 'hcjmartin/solo', source: 'hcjmartin/solo' },
+      ],
+      wouldVerify: { hash: HASH, authorLock: 'https://skill-set.md/full.skill-set.lock.json' },
+      verification: { hash: HASH, authorLock: 'https://skill-set.md/full.skill-set.lock.json', plan: 'both' },
+      trust: { state: 'allowlisted', host: 'skill-set.md' },
+    })
+  })
+
+  it('omits absent optional fields; plan is "sidecar" without a pinned hash', async () => {
+    const url = 'https://skill-set.md/bare.skill-set.json'
+    const { code, envelope } = await dryRun(url, minimal)
+    expect(code).toBe(0)
+    expect(envelope.data).toEqual({
+      name: 'bare',
+      version: '0.1.0',
+      dryRun: true,
+      wouldInstall: minimal.skills,
+      members: [{ locator: 'hcjmartin/gamma-repo@gamma', source: 'hcjmartin/gamma-repo', skill: 'gamma' }],
+      wouldVerify: { authorLock: 'https://skill-set.md/bare.skill-set.lock.json' },
+      verification: { authorLock: 'https://skill-set.md/bare.skill-set.lock.json', plan: 'sidecar' },
+      trust: { state: 'allowlisted', host: 'skill-set.md' },
+    })
+  })
+
+  it('a local path is trust "local", with plan "none" or "hash" when no author lock location exists', async () => {
+    // No .skill-set.json suffix, so there is no sibling lock location to derive.
+    const path = localManifest('manifest.json', minimal)
+    const none = await dryRun(path, undefined)
+    expect(none.code).toBe(0)
+    expect(none.fetched).toEqual([])
+    expect(none.envelope.data.trust).toEqual({ state: 'local' })
+    expect(none.envelope.data.verification).toEqual({ plan: 'none' })
+    expect('wouldVerify' in none.envelope.data).toBe(false)
+
+    const pinned = await dryRun(path, undefined, ['--hash', `sha256:${HASH}`])
+    expect(pinned.envelope.data.verification).toEqual({ hash: HASH, plan: 'hash' })
+    expect(pinned.envelope.data.wouldVerify).toEqual({ hash: HASH })
+
+    const sibling = localManifest('bare.skill-set.json', minimal)
+    const local = await dryRun(sibling, undefined)
+    expect(local.envelope.data.trust).toEqual({ state: 'local' })
+    expect(local.envelope.data.verification).toEqual({
+      authorLock: `${sibling.slice(0, -'.skill-set.json'.length)}.skill-set.lock.json`,
+      plan: 'sidecar',
+    })
+  })
+
+  it('reports an unrecognised host accepted with --yes as "confirmed"', async () => {
+    const url = 'https://unknown-origin.invalid/bare.skill-set.json'
+    const { code, envelope, fetched } = await dryRun(url, minimal, ['--yes'])
+    expect(code).toBe(0)
+    expect(fetched).toEqual([url])
+    expect(envelope.data.trust).toEqual({ state: 'confirmed', host: 'unknown-origin.invalid' })
+  })
+
+  it('names the owner of a GitHub-hosted manifest', async () => {
+    const url = 'https://raw.githubusercontent.com/hcjmartin/sets/main/bare.skill-set.json'
+    const { code, envelope } = await dryRun(url, minimal, ['--yes'])
+    expect(code).toBe(0)
+    expect(envelope.data.trust).toEqual({ state: 'confirmed', host: 'raw.githubusercontent.com', owner: 'hcjmartin' })
+  })
+
+  it('still refuses an unrecognised host without --yes before fetching, naming the host and the trust command', async () => {
+    const { code, envelope, fetched } = await dryRun('https://unknown-origin.invalid/bare.skill-set.json', minimal)
+    expect(code).toBe(2)
+    expect(fetched).toEqual([])
+    expect(envelope.ok).toBe(false)
+    expect(envelope.error).toMatchObject({
+      code: 'ERR_SKILLSET_CONFIRM_REQUIRED',
+      hint: expect.stringContaining('skill-set trust unknown-origin.invalid') as string,
+      data: { host: 'unknown-origin.invalid', question: expect.stringContaining('unknown-origin.invalid') as string },
+    })
+  })
+
+  it('a human dry run on an unrecognised host prompts before fetching; "no" aborts with nothing fetched', async () => {
+    const cwd = project()
+    const fetched: string[] = []
+    const fetcher: RunOverrides['fetcher'] = async (url: string) => {
+      fetched.push(url)
+      return { ok: true as const, data: JSON.stringify(minimal) }
+    }
+    const url = 'https://unknown-origin.invalid/bare.skill-set.json'
+    const declined = await cli(cwd, fakeSkills(cwd), ['add', url, '--dry-run'], { fetcher, confirmAnswers: [false] })
+    expect(declined.code).toBe(0)
+    expect(declined.out).toContain('Aborted — nothing fetched.')
+    expect(fetched).toEqual([])
+
+    const accepted = await cli(cwd, fakeSkills(cwd), ['add', url, '--dry-run'], { fetcher, confirmAnswers: [true] })
+    expect(accepted.code).toBe(0)
+    expect(fetched).toEqual([url])
+    expect(accepted.out).toContain('dry run — no files changed')
+    expect(existsSync(join(cwd, SETS_DIR))).toBe(false)
+  })
+
+  it('the real add still refuses an unrecognised host under --json before fetching, naming the host', async () => {
+    const cwd = project()
+    const fetched: string[] = []
+    const fetcher: RunOverrides['fetcher'] = async (url: string) => {
+      fetched.push(url)
+      return { ok: true as const, data: JSON.stringify(minimal) }
+    }
+    const { code, out } = await cli(cwd, fakeSkills(cwd), ['add', 'https://unknown-origin.invalid/bare.skill-set.json', '--json'], { fetcher })
+    const envelope = JSON.parse(out) as { ok: boolean; error: { code: string; hint: string; data: unknown } }
+    expect(code).toBe(2)
+    expect(fetched).toEqual([])
+    expect(envelope.ok).toBe(false)
+    expect(envelope.error).toMatchObject({
+      code: 'ERR_SKILLSET_CONFIRM_REQUIRED',
+      data: { host: 'unknown-origin.invalid', question: expect.stringContaining('unknown-origin.invalid') as string },
+    })
+    expect(envelope.error.hint).toContain('skill-set trust unknown-origin.invalid')
+    expect(existsSync(join(cwd, SETS_DIR))).toBe(false)
+  })
+
+  it('human dry run says when nothing would be verified', async () => {
+    const cwd = project()
+    const { code, out } = await cli(cwd, fakeSkills(cwd), ['add', localManifest('manifest.json', minimal), '--dry-run'])
+    expect(code).toBe(0)
+    expect(out).toContain('would verify: nothing — no pinned hash, no author lock location')
   })
 })

@@ -11,6 +11,7 @@ import { cmdLock } from './commands/lock.ts'
 import { cmdRemove } from './commands/remove.ts'
 import { cmdReport } from './commands/report.ts'
 import { cmdShare } from './commands/share.ts'
+import { cmdTrust } from './commands/trust.ts'
 import { cmdUpdate } from './commands/update.ts'
 import { cmdVerify } from './commands/verify.ts'
 import type { CommandContext, CommandResult } from './commands/context.ts'
@@ -33,6 +34,7 @@ const COMMANDS: Record<string, CommandEntry> = {
   verify: { usage: 'verify [<set>] [--frozen]', describe: 'Verify installed content against each set lock (frozen: require the lock)', handler: cmdVerify },
   update: { usage: 'update <set>', describe: 'Update members via the skills CLI, then re-lock', handler: cmdUpdate },
   remove: { usage: 'remove <set>', describe: 'Remove a set definition, optionally remove skills not otherwise in use', handler: cmdRemove },
+  trust: { usage: 'trust <source> | --list | --remove <source>', describe: 'Trust a manifest source, so add fetches from it without asking', handler: cmdTrust },
   report: { usage: 'report [--last] [--title <t>] [--security]', describe: 'Prefill a GitHub issue for a CLI problem; sends nothing', handler: cmdReport },
 }
 
@@ -49,6 +51,7 @@ ${Object.values(COMMANDS)
 
 Flags:
   --json                Machine-readable output: exactly one JSON object on stdout
+  --progress            Live progress: one JSON event per line on stderr (NDJSON)
   --yes, -y             Assume yes for prompts (required where a prompt would block CI)
   --dry-run             Print what would run or be written; change nothing, spawn nothing
   --hash sha256:<hex>   For add: keep the set only if its content matches this set hash
@@ -110,11 +113,13 @@ export async function run(argv: readonly string[], overrides: RunOverrides = {})
   let json = false
   let yes = false
   let dryRun = false
+  let progress = false
   const rest: string[] = []
   for (const arg of ours) {
     if (arg === '--json') json = true
     else if (arg === '--yes' || arg === '-y') yes = true
     else if (arg === '--dry-run') dryRun = true
+    else if (arg === '--progress') progress = true
     else rest.push(arg)
   }
   const [verb, ...args] = rest
@@ -122,6 +127,7 @@ export async function run(argv: readonly string[], overrides: RunOverrides = {})
   const ui = createUi({
     json,
     yes,
+    progress,
     interactive: overrides.interactive,
     confirmAnswers: overrides.confirmAnswers,
     promptAnswers: overrides.promptAnswers,
@@ -208,6 +214,7 @@ export async function run(argv: readonly string[], overrides: RunOverrides = {})
     if (result.error.hint !== undefined) stderr.write(`${ui.style('dim', result.error.hint)}\n`)
     if (REPORTABLE_CODES.has(result.error.code)) stderr.write(`${ui.style('dim', 'To report this: skill-set report --last')}\n`)
   }
+  ui.progress(result.ok ? { event: 'done', ok: true } : { event: 'done', ok: false, code: result.error.code })
   return exitCode
 }
 

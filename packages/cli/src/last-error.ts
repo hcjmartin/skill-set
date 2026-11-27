@@ -11,6 +11,7 @@ export const KNOWN_FLAGS: readonly string[] = [
   '--json',
   '--yes',
   '--dry-run',
+  '--progress',
   '--hash',
   '--lock',
   '--manifest',
@@ -19,6 +20,8 @@ export const KNOWN_FLAGS: readonly string[] = [
   '--last',
   '--title',
   '--security',
+  '--list',
+  '--remove',
 ]
 
 export interface LastError {
@@ -51,7 +54,7 @@ export function flagNames(args: readonly string[]): string[] {
 }
 
 // Flags whose value may be the next arg rather than `=value`.
-const VALUED_FLAGS: readonly string[] = ['--hash', '--manifest', '--output', '--title']
+const VALUED_FLAGS: readonly string[] = ['--hash', '--manifest', '--output', '--title', '--remove']
 
 /** What the user typed into flags (values, unknown flag names): scrubbed from messages like args after `--`. */
 export function typedFlagInput(args: readonly string[]): string[] {

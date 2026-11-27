@@ -146,6 +146,11 @@ describe('last-error cache', () => {
     ])
   })
 
+  it('knows --progress and the trust flags, and scrubs the --remove source', () => {
+    expect(flagNames(['trust', '--remove', 'example.com', '--progress', '--list'])).toEqual(['--remove', '--progress', '--list'])
+    expect(typedFlagInput(['trust', '--remove', 'example.com/acme', '--progress'])).toEqual(['example.com/acme'])
+  })
+
   it('collects flag values and unknown flag names for scrubbing', () => {
     expect(typedFlagInput(['share', '--output', 'out/x.json', '--hash=sha256:abc', '--my-private-flag', '-y', '--json'])).toEqual([
       'out/x.json',

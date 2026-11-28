@@ -53,8 +53,8 @@ const manifest = `{
     One file per set, <code>&lt;name&gt;.skill-set.json</code>, validated by a
     <a href="/schema/draft/skill-set.schema.json">published JSON Schema</a>. Members are the same source locators the
     <a href="https://skills.sh">skills CLI</a> accepts — GitHub shorthands, git URLs, local paths, well-known HTTPS
-    domains — optionally pinned with <code>#tag-or-branch</code>. The pinned resolver checks out refs through
-    <code>git clone --branch</code>, so commit SHA pins are not supported.
+    domains (a bare <code>https://&lt;domain&gt;</code>) — optionally pinned with <code>#&lt;ref&gt;</code>: a tag,
+    a branch, or a full 40-character commit SHA. Well-known domains take no pin.
   </p>
   <Code code={manifest} lang="json" theme={theme} />
 

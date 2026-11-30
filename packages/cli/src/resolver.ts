@@ -153,13 +153,41 @@ function nearestPackageManifest(file: string): { path: string; name: unknown; ve
   }
 }
 
+/**
+ * TEMPORARY (SKI-113; remove with SKI-139): skills@1.7.0 exits 1 on `add --json` for well-known
+ * sources ("--json is not yet supported for well-known skill sources"). A member whose source is a
+ * bare `https://<domain>` is therefore spawned without `--json`, and what it installed is read
+ * back from skills-lock.json, where upstream records `sourceType: 'well-known'` and the domain
+ * (`www.` stripped) as the source. Once upstream emits JSON for these sources and the pin is
+ * bumped (SKI-139), delete this function and its callers' branches.
+ *
+ * Returns the lock source upstream records, or undefined when the locator is not such a member.
+ * Deliberately narrower than upstream's own well-known test (any non-git-host http(s) URL): paths,
+ * query strings, ports, credentials and `#ref` pins keep the normal `--json` path.
+ */
+export function wellKnownLockSource(locator: string): string | undefined {
+  const { source, ref } = parseLocator(locator)
+  if (ref !== undefined || !/^https:\/\/[^/?#@:]+\/?$/i.test(source)) return undefined
+  let url: URL
+  try {
+    url = new URL(source)
+  } catch {
+    return undefined
+  }
+  // Upstream's git-host exclusions: these never take the well-known path.
+  if (['github.com', 'gitlab.com', 'raw.githubusercontent.com'].includes(url.hostname)) return undefined
+  return url.hostname.replace(/^www\./, '')
+}
+
 /** Builds the pinned upstream invocation for one member: explicit args + prompt suppression, always. */
 export function buildAddInvocation(locator: string, opts?: { global?: boolean }): SkillsInvocation {
   const { source, skill, ref } = parseLocator(locator)
   const sourceArg = ref === undefined ? source : `${source}#${ref}`
   const args = ['add', sourceArg]
   if (skill !== undefined) args.push('--skill', skill)
-  args.push('--yes', '--json')
+  args.push('--yes')
+  // TEMPORARY (SKI-113, until SKI-139): no --json for bare-domain well-known sources.
+  if (wellKnownLockSource(locator) === undefined) args.push('--json')
   if (opts?.global === true) args.push('--global')
   return withTelemetryOptOut(args)
 }
@@ -299,8 +327,11 @@ export function locateMember(locator: string, opts: { cwd: string }): Result<Res
   if (parsed.skill !== undefined) {
     skillName = parsed.skill
   } else {
+    // TEMPORARY (SKI-113, until SKI-139): upstream locks a well-known source as its bare domain.
+    const wellKnown = wellKnownLockSource(locator)
     const candidates = Object.keys(lock.data).filter((k) => {
       const e = lock.data[k]!
+      if (wellKnown !== undefined) return e.sourceType === 'well-known' && e.source === wellKnown
       return e.source === parsed.source && (parsed.ref === undefined || e.ref === parsed.ref)
     })
     if (candidates.length > 1) {
@@ -409,31 +440,39 @@ export async function resolveMember(
   const run = await runUpstream(invocation, { cwd: opts.cwd, runner: opts.runner, extraArgs: opts.extraArgs, capture: true })
   if (restoreSetsDir(opts.cwd, guard)) opts.onSetsDirRestored?.()
   if (!run.ok) return run
-  opts.onUpstreamOutput?.(run.data.stderr)
-  const upstreamResults = parseUpstreamAddResults(run.data.stdout)
-  if (!upstreamResults.ok) return upstreamResults
-  if (run.data.exitCode !== 0) {
-    return fail(
-      ErrorCodes.RESOLVE_FAILED,
-      `Resolving ${JSON.stringify(locator)} failed: the skills CLI exited with code ${run.data.exitCode}`,
-      {
-        hint: 'The captured skills output is in data.stderr.',
-        data: {
-          locator,
-          exitCode: run.data.exitCode,
-          upstreamResults: upstreamResults.data,
-          stderr: run.data.stderr.slice(-2000),
+
+  // TEMPORARY (SKI-113, until SKI-139): no JSON result to parse; the lock says what was installed.
+  const wellKnown = wellKnownLockSource(locator)
+  let skillName: string
+  let security: UpstreamSecurity | undefined
+  let after: Result<LockSkills>
+  if (wellKnown !== undefined) {
+    // Without --json, upstream's progress goes to stdout as well as stderr.
+    const output = `${run.data.stdout}${run.data.stderr}`
+    opts.onUpstreamOutput?.(output)
+    if (run.data.exitCode !== 0) {
+      return fail(
+        ErrorCodes.RESOLVE_FAILED,
+        `Resolving ${JSON.stringify(locator)} failed: the skills CLI exited with code ${run.data.exitCode}`,
+        {
+          hint: 'The captured skills output is in data.stderr.',
+          data: { locator, exitCode: run.data.exitCode, stderr: output.slice(-2000) },
         },
-      },
-    )
+      )
+    }
+    after = readLockSkills(opts.cwd)
+    if (!after.ok) return after
+    const picked = pickWellKnownInstall(locator, wellKnown, parsed.skill, existingLock.data, after.data)
+    if (!picked.ok) return picked
+    skillName = picked.data
+  } else {
+    const resolved = readJsonInstall(locator, parsed.skill, run.data, opts)
+    if (!resolved.ok) return resolved
+    skillName = resolved.data.name
+    security = resolved.data.security
+    after = readLockSkills(opts.cwd)
+    if (!after.ok) return after
   }
-  const upstream = selectInstalledResult(upstreamResults.data, parsed.skill)
-  if (!upstream.ok) return upstream
-
-  const after = readLockSkills(opts.cwd)
-  if (!after.ok) return after
-
-  const skillName = upstream.data.name
 
   // An unnamed locator can only be found out post-spawn; the set files are already restored
   // above, so all that remains is refusing the member and dropping its upstream lock entry.
@@ -470,9 +509,75 @@ export async function resolveMember(
       computedHash: specFolderHash(folder),
       ...(entry.sourceType === undefined ? {} : { sourceType: entry.sourceType }),
       ...(entry.ref === undefined ? {} : { ref: entry.ref }),
-      ...(upstream.data.security === undefined ? {} : { security: upstream.data.security }),
+      ...(security === undefined ? {} : { security }),
     },
   }
+}
+
+/** The `--json` path: the structured result names the installed skill and carries its audit. */
+function readJsonInstall(
+  locator: string,
+  skill: string | undefined,
+  out: SpawnOutcome,
+  opts: { onUpstreamOutput?: (output: string) => void },
+): Result<{ name: string; security?: UpstreamSecurity }> {
+  opts.onUpstreamOutput?.(out.stderr)
+  const upstreamResults = parseUpstreamAddResults(out.stdout)
+  if (!upstreamResults.ok) return upstreamResults
+  if (out.exitCode !== 0) {
+    return fail(
+      ErrorCodes.RESOLVE_FAILED,
+      `Resolving ${JSON.stringify(locator)} failed: the skills CLI exited with code ${out.exitCode}`,
+      {
+        hint: 'The captured skills output is in data.stderr.',
+        data: {
+          locator,
+          exitCode: out.exitCode,
+          upstreamResults: upstreamResults.data,
+          stderr: out.stderr.slice(-2000),
+        },
+      },
+    )
+  }
+  const upstream = selectInstalledResult(upstreamResults.data, skill)
+  if (!upstream.ok) return upstream
+  return {
+    ok: true,
+    data: { name: upstream.data.name, ...(upstream.data.security === undefined ? {} : { security: upstream.data.security }) },
+  }
+}
+
+/**
+ * TEMPORARY (SKI-113; remove with SKI-139): names the skill a well-known install wrote, from
+ * skills-lock.json alone. Entries must carry `sourceType: 'well-known'` and the domain as source.
+ * A named locator matches its lock key. An unnamed one, already probed to offer exactly one
+ * skill, takes the one entry this spawn added or changed, or the only entry for the domain when
+ * a reinstall changed nothing. No security audit is available on this path.
+ */
+function pickWellKnownInstall(
+  locator: string,
+  lockSource: string,
+  skill: string | undefined,
+  before: LockSkills,
+  after: LockSkills,
+): Result<string> {
+  const candidates = Object.keys(after).filter((k) => after[k]!.sourceType === 'well-known' && after[k]!.source === lockSource)
+  if (skill !== undefined) {
+    if (candidates.includes(skill)) return { ok: true, data: skill }
+  }
+  const changed = candidates.filter((k) => before[k]?.computedHash !== after[k]!.computedHash)
+  if (changed.length === 1) return { ok: true, data: changed[0]! }
+  if (skill === undefined && changed.length === 0 && candidates.length === 1) return { ok: true, data: candidates[0]! }
+  return fail(
+    ErrorCodes.RESOLVE_NO_LOCK_ENTRY,
+    candidates.length === 0
+      ? `${JSON.stringify(locator)} did not record a well-known skill from ${lockSource} in ${SKILLS_LOCK_FILE}`
+      : `${JSON.stringify(locator)} left ${candidates.length} well-known skills from ${lockSource} in ${SKILLS_LOCK_FILE} (${candidates.join(', ')}) and none can be told apart as this install`,
+    {
+      hint: `Name the skill in the set member, e.g. ${JSON.stringify(`${parseLocator(locator).source}@${candidates[0] ?? '<skill-name>'}`)}.`,
+      data: { locator, source: lockSource, candidates },
+    },
+  )
 }
 
 async function probeMemberCount(

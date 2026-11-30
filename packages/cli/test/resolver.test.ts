@@ -12,6 +12,7 @@ import {
   SKILLS_PIN,
   skillsUpstream,
   resolveMember,
+  wellKnownLockSource,
 } from '../src/resolver.ts'
 
 // One row per source kind the upstream resolver accepts, plus grammar edges.
@@ -106,6 +107,51 @@ describe('buildAddInvocation', () => {
   it('appends --global when requested', () => {
     const inv = buildAddInvocation('owner/repo@x', { global: true })
     expect(inv.args[inv.args.length - 1]).toBe('--global')
+  })
+})
+
+// TEMPORARY (SKI-113; remove with SKI-139): bare-domain well-known members spawn without --json.
+describe('well-known members (SKI-113 workaround)', () => {
+  it('parses a bare-domain locator into its source and skill', () => {
+    expect(parseLocator('https://proseify.xyz@anti-prose-slop')).toEqual({
+      source: 'https://proseify.xyz',
+      skill: 'anti-prose-slop',
+      ref: undefined,
+    })
+  })
+
+  it.each([
+    ['https://proseify.xyz@anti-prose-slop', `npx -y skills@${SKILLS_PIN} add https://proseify.xyz --skill anti-prose-slop --yes`],
+    ['https://proseify.xyz', `npx -y skills@${SKILLS_PIN} add https://proseify.xyz --yes`],
+    ['https://www.proseify.xyz/', `npx -y skills@${SKILLS_PIN} add https://www.proseify.xyz/ --yes`],
+  ])('%s spawns without --json', (locator, command) => {
+    const inv = buildAddInvocation(locator)
+    expect([inv.command, ...inv.args].join(' ')).toBe(command)
+  })
+
+  it('keeps --global after the well-known args', () => {
+    expect(buildAddInvocation('https://proseify.xyz@x', { global: true }).args.slice(-2)).toEqual(['--yes', '--global'])
+  })
+
+  it('names the lock source upstream records: the domain, www. stripped', () => {
+    expect(wellKnownLockSource('https://proseify.xyz@anti-prose-slop')).toBe('proseify.xyz')
+    expect(wellKnownLockSource('https://www.proseify.xyz/')).toBe('proseify.xyz')
+    expect(wellKnownLockSource('https://Proseify.XYZ')).toBe('proseify.xyz')
+  })
+
+  it.each([
+    'https://flocker.md/skills@research-notes',
+    'https://proseify.xyz#v1',
+    'https://proseify.xyz:8443',
+    'https://user@proseify.xyz',
+    'https://proseify.xyz?x=1',
+    'http://proseify.xyz',
+    'https://github.com',
+    'https://gitlab.com@x',
+    'owner/repo',
+  ])('%s is not special-cased and keeps --json', (locator) => {
+    expect(wellKnownLockSource(locator)).toBeUndefined()
+    expect(buildAddInvocation(locator).args).toContain('--json')
   })
 })
 

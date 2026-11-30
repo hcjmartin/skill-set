@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
@@ -209,6 +209,98 @@ describe('resolveMember discovery', () => {
     const result = await resolveMember('  ', { cwd, runner })
     expect(result.ok).toBe(false)
     expect(spawned).toBe(false)
+  })
+})
+
+// TEMPORARY (SKI-113; remove with SKI-139): well-known installs run without --json, so the
+// installed skill and its hash come from skills-lock.json, not a structured result.
+describe('resolveMember: bare-domain well-known members (SKI-113 workaround)', () => {
+  function wellKnownEntry(source = 'proseify.xyz', computedHash = HASH): LockEntry {
+    return { source, sourceType: 'well-known', computedHash }
+  }
+
+  /** Stands in for skills@1.7.0's well-known flow: human output only, lock entry keyed by install name. */
+  function wellKnownInstall(cwd: string, install: Record<string, LockEntry>, calls: string[][]): CommandRunner {
+    return async (_command, args) => {
+      calls.push([...args])
+      if (args.includes('--json')) {
+        return { ok: true, data: { exitCode: 1, stdout: '{"error":"--json is not yet supported for well-known skill sources."}', stderr: '' } }
+      }
+      if (args.includes('--list')) {
+        return { ok: true, data: { exitCode: 0, stdout: `◇ Found ${Object.keys(install).length} skill\n`, stderr: '' } }
+      }
+      const existing = existsSync(join(cwd, 'skills-lock.json'))
+        ? (JSON.parse(readFileSync(join(cwd, 'skills-lock.json'), 'utf8')) as { skills: Record<string, LockEntry> }).skills
+        : {}
+      writeLock(cwd, { ...existing, ...install })
+      for (const skill of Object.keys(install)) addFolder(cwd, skill)
+      return { ok: true, data: { exitCode: 0, stdout: '◇ Installation complete\n', stderr: '' } }
+    }
+  }
+
+  it('a named member spawns without --json and resolves from the lock entry', async () => {
+    const cwd = project({ unrelated: entry('someone/else') })
+    const calls: string[][] = []
+    const runner = wellKnownInstall(cwd, { 'anti-prose-slop': wellKnownEntry() }, calls)
+    const output: string[] = []
+    const result = await resolveMember('https://proseify.xyz@anti-prose-slop', { cwd, runner, onUpstreamOutput: (o) => output.push(o) })
+    expect(result.ok, result.ok ? '' : result.error.message).toBe(true)
+    if (!result.ok) return
+    expect(calls).toEqual([['-y', expect.stringMatching(/^skills@/), 'add', 'https://proseify.xyz', '--skill', 'anti-prose-slop', '--yes']])
+    expect(result.data).toEqual({
+      skill: 'anti-prose-slop',
+      computedHash: specFolderHash(join(cwd, SKILLS_DIR, 'anti-prose-slop')),
+      sourceType: 'well-known',
+    })
+    expect(output.join('')).toContain('Installation complete')
+  })
+
+  it('an unnamed member is probed with --list, then resolves to the one entry it added', async () => {
+    const cwd = project({ older: wellKnownEntry('other.example') })
+    const calls: string[][] = []
+    const runner = wellKnownInstall(cwd, { 'anti-prose-slop': wellKnownEntry() }, calls)
+    const result = await resolveMember('https://www.proseify.xyz', { cwd, runner })
+    expect(result.ok, result.ok ? '' : result.error.message).toBe(true)
+    if (result.ok) expect(result.data.skill).toBe('anti-prose-slop')
+    expect(calls.map((a) => a.slice(2))).toEqual([
+      ['add', 'https://www.proseify.xyz', '--list'],
+      ['add', 'https://www.proseify.xyz', '--yes'],
+    ])
+  })
+
+  it('an unchanged reinstall resolves to the only entry for the domain', async () => {
+    const cwd = project({ 'anti-prose-slop': wellKnownEntry() })
+    const runner = wellKnownInstall(cwd, { 'anti-prose-slop': wellKnownEntry() }, [])
+    const result = await resolveMember('https://proseify.xyz', { cwd, runner })
+    expect(result.ok, result.ok ? '' : result.error.message).toBe(true)
+    if (result.ok) expect(result.data.skill).toBe('anti-prose-slop')
+  })
+
+  it('fails with RESOLVE_NO_LOCK_ENTRY when no well-known entry for the domain was written', async () => {
+    const cwd = project()
+    const runner = wellKnownInstall(cwd, { 'anti-prose-slop': { ...wellKnownEntry(), sourceType: 'github' } }, [])
+    const result = await resolveMember('https://proseify.xyz@anti-prose-slop', { cwd, runner })
+    expect(result).toMatchObject({ ok: false, error: { code: ErrorCodes.RESOLVE_NO_LOCK_ENTRY } })
+  })
+
+  it('a non-zero exit fails with RESOLVE_FAILED and keeps the human output', async () => {
+    const cwd = project()
+    const runner: CommandRunner = async () => ({
+      ok: true,
+      data: { exitCode: 1, stdout: 'No matching skills found for: nope\n', stderr: '' },
+    })
+    const result = await resolveMember('https://proseify.xyz@nope', { cwd, runner })
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: ErrorCodes.RESOLVE_FAILED, data: { exitCode: 1, stderr: expect.stringContaining('No matching skills') } },
+    })
+  })
+
+  it('locateMember matches an unnamed bare-domain member to its well-known lock entry', () => {
+    const cwd = project({ 'anti-prose-slop': wellKnownEntry(), other: entry('proseify.xyz') })
+    const result = locateMember('https://www.proseify.xyz/', { cwd })
+    expect(result.ok, result.ok ? '' : result.error.message).toBe(true)
+    if (result.ok) expect(result.data).toMatchObject({ skill: 'anti-prose-slop', sourceType: 'well-known' })
   })
 })
 

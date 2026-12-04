@@ -103,6 +103,11 @@ describe('skills add JSON adapter', () => {
     ['not really safe', 'issue'],
     ['no longer safe', 'issue'],
     ['never passed', 'issue'],
+    ['ok?', 'warning'],
+    ['safe? no', 'issue'],
+    ['none found', 'pass'],
+    ['passed; none', 'warning'],
+    ['none, safe', 'warning'],
     // The 263 adversarial labels from the SKI-119 re-review.
     ['no issues found', 'pass'],
     ['0 high-severity issues', 'pass'],
@@ -115,7 +120,7 @@ describe('skills add JSON adapter', () => {
     ['NO HIGH ALERTS', 'pass'],
     ['No issues.', 'pass'],
     ['no issues!', 'pass'],
-    ['no issues?', 'pass'],
+    ['no issues?', 'warning'],
     ['None.', 'pass'],
     ['Safe!', 'pass'],
     ['pass', 'pass'],
@@ -269,8 +274,8 @@ describe('skills add JSON adapter', () => {
     ['clean with 2 vulnerabilities', 'issue'],
     ['safe except 2 issues', 'warning'],
     ['safety unknown', 'warning'],
-    ['safe?', 'pass'],
-    ['pass?', 'pass'],
+    ['safe?', 'warning'],
+    ['pass?', 'warning'],
     ['unsafe passed', 'issue'],
     ['no criticals', 'pass'],
     ['no highs', 'pass'],
@@ -362,6 +367,22 @@ describe('skills add JSON adapter', () => {
     ['safe compromised', 'issue'],
   ] as const)('classifies %j as %s', (value, level) => {
     expect(securityFindings({ snyk: value })).toMatchObject([{ provider: 'Snyk', level }])
+  })
+
+  it('classifies a 100 KB run of trailing punctuation quickly', () => {
+    const label = `safe${'.!?'.repeat(34_000)}x`
+    const start = performance.now()
+    expect(securityFindings({ snyk: label })[0]?.level).toBe('warning')
+    expect(performance.now() - start).toBeLessThan(100)
+    // Under the cap, the trim loop drops trailing `.` and `!` but keeps a doubtful `?`.
+    expect(securityFindings({ snyk: `safe${'.!'.repeat(250)}` })[0]?.level).toBe('pass')
+    expect(securityFindings({ snyk: `safe${'.!'.repeat(250)}?` })[0]?.level).toBe('warning')
+  })
+
+  it('classifies a label over 512 characters as a warning', () => {
+    expect(securityFindings({ snyk: `safe${' '.repeat(600)}` })[0]?.level).toBe('pass')
+    expect(securityFindings({ snyk: `no issues${', no issues'.repeat(47)}` })[0]?.level).toBe('warning')
+    expect(securityFindings({ snyk: `no issues${', no issues'.repeat(45)}` })[0]?.level).toBe('pass')
   })
 
   it.each([

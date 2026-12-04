@@ -109,8 +109,9 @@ const NOUN = String.raw`(?:alerts?|issues?|findings?|vulnerabilit(?:y|ies)|probl
 const FOUND = String.raw`(?: found| detected)?`
 /** `no issues found`, `0 high-severity alerts`, `no known vulnerabilities`, `no criticals`, `critical: 0`. */
 const ZERO_FINDINGS = String.raw`(?:(?:no|0|zero|none) (?:known )?(?:${SEVERITY} ${NOUN}|${SEVERITY}s?|${NOUN})${FOUND}|(?:${SEVERITY}(?: ${NOUN})?|${NOUN})${FOUND} ?: ?0)`
-const PASS_ITEM = String.raw`(?:safe|clean|pass(?:ed)?|ok|secure|none${FOUND}|${ZERO_FINDINGS})`
-const PASS_LABEL = new RegExp(String.raw`^${PASS_ITEM}(?:(?: ?[,;]| and|\.) ${PASS_ITEM})*$`)
+const PASS_ITEM = String.raw`(?:safe|clean|pass(?:ed)?|ok|secure|${ZERO_FINDINGS})`
+/** `none` passes only as the whole label, never as a list item. */
+const PASS_LABEL = new RegExp(String.raw`^(?:none${FOUND}|${PASS_ITEM}(?:(?: ?[,;]| and|\.) ${PASS_ITEM})*)$`)
 
 /** Zero-finding phrases inside a label that is not a pass, removed before looking for problem words. */
 const ZERO_FINDINGS_IN_TEXT = new RegExp(String.raw`\b${ZERO_FINDINGS}(?=$|[\s,;:]|\.\s)`, 'g')
@@ -129,15 +130,26 @@ const NEGATED_PASS = new RegExp(
   ].join('|'),
 )
 
+/** Longer labels are warnings, so no pattern runs on unbounded input. */
+const MAX_LABEL_LENGTH = 512
+
 /**
  * A pass needs the whole label on the allowlist. Otherwise a problem word or a negated pass word
  * makes it an issue, and anything else is a warning.
  */
 function classifySecurityLabel(value: string): SecurityLevel {
-  const label = value.toLowerCase().replace(/\s+/g, ' ').replace(/[\s.!?]+$/, '').trim()
+  if (value.length > MAX_LABEL_LENGTH) return 'warning'
+  const label = trimTrailingFullStops(value.toLowerCase().replace(/\s+/g, ' ').trim())
   if (PASS_LABEL.test(label)) return 'pass'
   if (PROBLEM.test(label.replace(ZERO_FINDINGS_IN_TEXT, ' ')) || NEGATED_PASS.test(label)) return 'issue'
   return 'warning'
+}
+
+/** Drops trailing spaces, `.` and `!` with a loop, not a backtracking regex. A trailing `?` reads as doubt and stays. */
+function trimTrailingFullStops(label: string): string {
+  let end = label.length
+  while (end > 0 && ' .!'.includes(label[end - 1]!)) end--
+  return label.slice(0, end)
 }
 
 function invalidOutput(message: string, cause?: unknown): Result<never> {

@@ -1,6 +1,6 @@
 import type { Ui } from './ui.ts'
 import { securityFindings, type UpstreamSecurity } from './upstream-add.ts'
-import { stripTerminalSequences } from './terminal-text.ts'
+import { stripTerminalSequences, terminalLabel } from './terminal-text.ts'
 
 const PANEL_LINES = 5
 const PANEL_WIDTH = 76
@@ -68,9 +68,9 @@ export function renderSecuritySummary(ui: Ui, results: readonly SecurityResult[]
       else if (finding.level === 'none') noFindings.push(result.skill)
       else {
         exceptions.push({
-          skill: result.skill,
-          provider: finding.provider,
-          value: finding.value,
+          skill: terminalLabel(result.skill),
+          provider: terminalLabel(finding.provider),
+          value: terminalLabel(finding.value),
           level: finding.level,
         })
       }

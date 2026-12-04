@@ -2,6 +2,15 @@ import { describe, expect, it } from 'vitest'
 import { createUi, type Writer } from '../src/ui.ts'
 import { renderSecuritySummary, renderUpstreamPanel } from '../src/upstream-output.ts'
 
+
+/** True when text holds a C0/C1 control other than a newline. */
+function hasControl(text: string): boolean {
+  return [...text].some((character) => {
+    const code = character.codePointAt(0)!
+    return (code <= 0x1f && code !== 0x0a) || (code >= 0x7f && code <= 0x9f)
+  })
+}
+
 function outputUi(): { ui: ReturnType<typeof createUi>; read(): string } {
   let output = ''
   const stdout: Writer = { write: (text) => (output += text) }
@@ -55,5 +64,30 @@ describe('captured upstream output', () => {
     expect(target.read()).toContain('✓ no findings returned for 2 skills')
     expect(target.read()).not.toContain('warning')
     expect(target.read()).not.toContain('one — Audit')
+  })
+
+  it.each([
+    ['CSI', { skill: '\u001b[2Kevil-skill', security: { snyk: '\u001b[32mhigh\u001b[0m' } }, 'evil-skill — Snyk: high'],
+    ['OSC', { skill: 'evil-skill', security: { socket: '\u001b]0;owned\u0007\u001b]8;;https://x.example\u001b\\2 alerts' } }, 'evil-skill — Socket: 2 alerts'],
+    ['bare CR and BEL', { skill: 'evil\r-skill', security: { gen: 'malicious\u0007\rsafe' } }, 'evil-skill — Gen: malicioussafe'],
+  ])('removes %s sequences from skill and provider text', (_label, result, line) => {
+    const target = outputUi()
+    renderSecuritySummary(target.ui, [result])
+    const output = target.read()
+    expect(output).toContain(line)
+    expect(output).not.toContain('owned')
+    expect(hasControl(output)).toBe(false)
+  })
+
+  it('shows zero-count labels as passes and mixed counts as issues', () => {
+    const target = outputUi()
+    renderSecuritySummary(target.ui, [
+      { skill: 'quiet', security: { gen: 'no high alerts', socket: '0 critical', snyk: 'no critical issues' } },
+      { skill: 'mixed', security: { snyk: '0 low, 2 high' } },
+    ])
+    expect(target.read()).toContain('✓ 3 checks passed')
+    expect(target.read()).toContain('✗ 1 issue')
+    expect(target.read()).toContain('mixed — Snyk: 0 low, 2 high')
+    expect(target.read()).not.toContain('quiet —')
   })
 })

@@ -84,11 +84,40 @@ describe('skills add JSON adapter', () => {
     ['isn’t clean', 'issue'],
     ['safe but not verified', 'warning'],
     ['no alerts, not safe', 'issue'],
+    ['zero findings', 'pass'],
+    ['no high vulnerabilities', 'pass'],
+    ['high alerts: 0', 'pass'],
+    ['no high alerts. critical: 0', 'pass'],
+    ['no high alerts: 0', 'pass'],
+    ['no alerts - malicious code detected', 'issue'],
+    ['no high alerts. critical vulnerability found', 'issue'],
+    ['no high alerts: malicious', 'issue'],
+    ['no high alerts (critical: two)', 'issue'],
+    ['no high alerts\nmalicious', 'issue'],
+    ['no scan available', 'warning'],
+    ['no data', 'warning'],
+    ['no audit performed', 'warning'],
+    ['none available', 'warning'],
+    ['no review', 'warning'],
+    ['never safe', 'issue'],
+    ['not really safe', 'issue'],
+    ['no longer safe', 'issue'],
+    ['never passed', 'warning'],
   ] as const)('classifies %j as %s', (value, level) => {
-    expect(securityFindings({ snyk: value })).toEqual([{ provider: 'Snyk', value, level }])
+    expect(securityFindings({ snyk: value })).toEqual([{ provider: 'Snyk', value: value.replace('\n', ' '), level }])
   })
 
-  it.each(['not safe', 'unsafe', "isn't safe", 'not clean', 'not passed', 'safe but not verified'])(
+  it.each([
+    'not safe',
+    'unsafe',
+    "isn't safe",
+    'not clean',
+    'not passed',
+    'safe but not verified',
+    'never safe',
+    'not really safe',
+    'no longer safe',
+  ])(
     'never classifies the negated label %j as a pass',
     (value) => {
       expect(securityFindings({ gen: value })[0]?.level).not.toBe('pass')

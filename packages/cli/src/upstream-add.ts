@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { ErrorCodes, SkillSetError, type Result } from './errors.ts'
-import { terminalLabel } from './terminal-text.ts'
+import { stripTerminalSequences, terminalLabel } from './terminal-text.ts'
 
 const securitySchema = z
   .object({
@@ -98,7 +98,8 @@ export function securityFindings(security: UpstreamSecurity | undefined): Securi
   const findings = values.flatMap(([provider, raw]) => {
     if (raw === undefined) return []
     const value = terminalLabel(raw)
-    return [{ provider, value, level: classifySecurityValue(value) }]
+    // Classify with line breaks kept, so a new line separates clauses as a full stop does.
+    return [{ provider, value, level: classifySecurityValue(stripTerminalSequences(raw.replace(/[\t\v\f]/g, ' '))) }]
   })
   return findings.length === 0 ? [{ provider: 'Audit', value: 'no findings returned', level: 'none' }] : findings
 }
@@ -109,8 +110,12 @@ const SECURITY_LEVEL_RANK: Record<SecurityLevel, number> = { none: 0, pass: 1, w
 function classifySecurityValue(value: string): SecurityLevel {
   const clauses = value
     .toLowerCase()
-    .split(/[,;|/]|\b(?:and|but)\b/)
-    .map((clause) => clause.trim())
+    // `critical: 0` reads as `0 critical` before `:` splits clauses; `no high alerts: 0` stays as it is.
+    .replace(/([a-z][a-z ]*?)\s*:\s*0(?![\d.])/g, (_match, words: string) =>
+      ZERO_FINDING.test(words.trim()) ? ` ${words} ` : ` 0 ${words} `,
+    )
+    .split(/[,;|/.:()\n\r]|\s+[-–—]+\s+|\b(?:and|but)\b/)
+    .map((clause) => clause.replace(/\s+/g, ' ').trim())
     .filter((clause) => clause !== '')
   if (clauses.length === 0) return 'warning'
   return clauses.map(classifySecurityClause).reduce((worst, level) =>
@@ -118,21 +123,29 @@ function classifySecurityValue(value: string): SecurityLevel {
   )
 }
 
+/** A negation before a pass word, with an optional adverb: `not safe`, `not really safe`, `never passed`. */
+const NEGATED = String.raw`(?:\bnot|\bisn['’]t|\bnever|\bno longer)(?: [a-z]+)?`
+
 function classifySecurityClause(clause: string): SecurityLevel {
   if (isZeroFinding(clause)) return 'pass'
-  // A negated pass word never passes: `not safe` and `isn't safe` are issues, `not passed` a warning.
-  if (/(?:\bnot|\bisn['’]t) (?:safe|clean)\b/.test(clause)) return 'issue'
-  if (/(?:\bnot|\bisn['’]t) (?:passed?|none)\b/.test(clause)) return 'warning'
+  // A negated pass word never passes: `not safe` and `never safe` are issues, `not passed` a warning.
+  if (new RegExp(`${NEGATED} (?:safe|clean)\\b`).test(clause)) return 'issue'
+  if (new RegExp(`${NEGATED} (?:passed?|none)\\b`).test(clause)) return 'warning'
   if (/\b(critical|high|unsafe|malicious|blocked|failed?|danger(?:ous)?)\b/.test(clause)) return 'issue'
   if (/\b(low|medium|warn(?:ing)?|review|unknown|unavailable|pending)\b/.test(clause)) return 'warning'
-  if (/\b(safe|passed?|clean|none)\b/.test(clause)) return 'pass'
+  if (clause === 'none' || /\b(safe|passed?|clean)\b/.test(clause)) return 'pass'
   return 'warning'
 }
 
-/** `no high alerts`, `0 critical`, `none`, `critical: 0` — but never a clause carrying a non-zero count. */
+/**
+ * `no high alerts`, `0 critical`, `no critical issues`, `zero findings`: a negation followed by a
+ * severity word and/or a finding noun, and nothing else. `no data` or `none available` is not a pass.
+ */
+const ZERO_FINDING =
+  /^(?:no|0|zero|none) (?:(?:low|medium|high|critical)(?: (?:alerts?|issues?|findings?|vulnerabilit(?:y|ies)|problems?))?|(?:alerts?|issues?|findings?|vulnerabilit(?:y|ies)|problems?))$/
+
 function isZeroFinding(clause: string): boolean {
-  if (/[1-9]/.test(clause)) return false
-  return /^(?:no|0|zero|none)\b/.test(clause) || /^[a-z][a-z ]*:\s*0$/.test(clause)
+  return ZERO_FINDING.test(clause)
 }
 
 function invalidOutput(message: string, cause?: unknown): Result<never> {

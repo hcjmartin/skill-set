@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import { parseUpstreamAddResults, securityFindings, selectInstalledResult } from '../src/upstream-add.ts'
 
+
+/** True when text holds a C0/C1 control other than a newline. */
+function hasControl(text: string): boolean {
+  return [...text].some((character) => {
+    const code = character.codePointAt(0)!
+    return (code <= 0x1f && code !== 0x0a) || (code >= 0x7f && code <= 0x9f)
+  })
+}
+
 describe('skills add JSON adapter', () => {
   it('accepts the released contract and ignores additive fields', () => {
     const parsed = parseUpstreamAddResults(JSON.stringify([
@@ -43,5 +52,42 @@ describe('skills add JSON adapter', () => {
     expect(securityFindings(null)).toEqual([
       { provider: 'Audit', value: 'no findings returned', level: 'none' },
     ])
+  })
+
+  it.each([
+    ['no high alerts', 'pass'],
+    ['0 critical', 'pass'],
+    ['no critical issues', 'pass'],
+    ['No Alerts', 'pass'],
+    ['0 alerts', 'pass'],
+    ['none', 'pass'],
+    ['critical: 0', 'pass'],
+    ['0 critical, 0 high', 'pass'],
+    ['high', 'issue'],
+    ['critical: 2', 'issue'],
+    ['0 low, 2 high', 'issue'],
+    ['no high alerts, 1 medium', 'warning'],
+    ['0 low 2 high', 'issue'],
+    ['no critical but malicious', 'issue'],
+    ['2 alerts', 'warning'],
+    ['medium', 'warning'],
+  ] as const)('classifies %j as %s', (value, level) => {
+    expect(securityFindings({ snyk: value })).toEqual([{ provider: 'Snyk', value, level }])
+  })
+
+  it.each([
+    ['CSI colour', '\u001b[31mhigh\u001b[0m', 'high'],
+    ['CSI cursor rewrite', 'safe\u001b[2K\u001b[1A', 'safe'],
+    ['OSC title with BEL', '\u001b]0;pwned\u0007medium', 'medium'],
+    ['OSC title with ST', '\u001b]0;pwned\u001b\\medium', 'medium'],
+    ['OSC 8 hyperlink', '\u001b]8;;https://evil.example\u001b\\high\u001b]8;;\u001b\\', 'high'],
+    ['bare CR', 'high\rsafe', 'highsafe'],
+    ['bare BEL', 'safe\u0007', 'safe'],
+    ['C1 CSI', '\u009b31mhigh', '31mhigh'],
+    ['line break', 'safe\nhigh', 'safe high'],
+  ])('removes terminal control from a value: %s', (_label, raw, value) => {
+    const [finding] = securityFindings({ gen: raw })
+    expect(finding?.value).toBe(value)
+    expect(hasControl(finding?.value ?? '')).toBe(false)
   })
 })

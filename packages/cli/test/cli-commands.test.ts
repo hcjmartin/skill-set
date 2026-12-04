@@ -35,7 +35,7 @@ interface FakeSkills {
   captureFlags: Array<boolean | undefined>
 }
 
-function fakeSkills(cwd: string): FakeSkills {
+function fakeSkills(cwd: string, fixture: { security?: Record<string, unknown> } = {}): FakeSkills {
   const calls: string[][] = []
   const captureFlags: Array<boolean | undefined> = []
   const ok = { ok: true as const, data: { exitCode: 0, stdout: '', stderr: '' } }
@@ -72,9 +72,9 @@ function fakeSkills(cwd: string): FakeSkills {
       const lock = readRunLock()
       lock.skills[skill] = { source, sourceType: 'github', computedHash: 'f'.repeat(64), ...(ref === undefined ? {} : { ref }) }
       writeRunLock(lock)
-      const security = skill === 'beta-repo'
+      const security = fixture.security?.[skill] ?? (skill === 'beta-repo'
         ? { gen: 'safe', socket: '2 alerts', snyk: 'medium', details: 'https://skills.sh/example' }
-        : { gen: 'safe', socket: '0 alerts', snyk: 'no issues', details: 'https://skills.sh/example' }
+        : { gen: 'safe', socket: '0 alerts', snyk: 'no issues', details: 'https://skills.sh/example' })
       return {
         ok: true,
         data: {
@@ -1577,6 +1577,23 @@ describe('--json mode', () => {
     })
     // Every upstream add runs captured, so child output cannot corrupt stdout or human summaries.
     expect(fake.captureFlags).toEqual([true])
+  })
+
+  it('keeps the raw upstream security object, escapes included, while the human summary strips them', async () => {
+    const raw = { gen: '\u001b]0;owned\u0007high', socket: '0 low, 2 high', snyk: 'no critical issues\r', details: 'https://skills.sh/example' }
+    const cwd = project()
+    const fake = fakeSkills(cwd, { security: { alpha: raw } })
+    await cli(cwd, fake, ['init', 'j', 'hcjmartin/alpha-repo@alpha'])
+    const json = await cli(cwd, fake, ['install', 'j', '--json'])
+    expect(json.code).toBe(0)
+    const envelope = JSON.parse(json.out) as { data: { installed: Array<{ security: unknown }> } }
+    expect(envelope.data.installed[0]?.security).toEqual(raw)
+
+    const human = await cli(cwd, fake, ['install', 'j'])
+    expect(human.code).toBe(0)
+    expect(human.out).toContain('alpha — Gen: high')
+    expect(human.out).not.toContain('owned')
+    for (const control of ['\u0007', '\u001b', '\r']) expect(human.out).not.toContain(control)
   })
 
   it('verifying all sets reports per-set results in the envelope', async () => {

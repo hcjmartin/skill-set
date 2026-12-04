@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { ErrorCodes, SkillSetError, type Result } from './errors.ts'
+import { terminalLabel } from './terminal-text.ts'
 
 const securitySchema = z
   .object({
@@ -83,7 +84,10 @@ export interface SecurityFinding {
   level: SecurityLevel
 }
 
-/** Classifies upstream security labels without discarding the original provider text. */
+/**
+ * Classifies upstream security labels for the human summary. Values keep the provider's
+ * wording but have terminal escapes and control characters removed; `--json` keeps the raw object.
+ */
 export function securityFindings(security: UpstreamSecurity | undefined): SecurityFinding[] {
   if (security == null) return [{ provider: 'Audit', value: 'no findings returned', level: 'none' }]
   const values: Array<[SecurityFinding['provider'], string | undefined]> = [
@@ -91,18 +95,41 @@ export function securityFindings(security: UpstreamSecurity | undefined): Securi
     ['Socket', security.socket],
     ['Snyk', security.snyk],
   ]
-  const findings = values.flatMap(([provider, value]) =>
-    value === undefined ? [] : [{ provider, value, level: classifySecurityValue(value) }],
-  )
+  const findings = values.flatMap(([provider, raw]) => {
+    if (raw === undefined) return []
+    const value = terminalLabel(raw)
+    return [{ provider, value, level: classifySecurityValue(value) }]
+  })
   return findings.length === 0 ? [{ provider: 'Audit', value: 'no findings returned', level: 'none' }] : findings
 }
 
+const SECURITY_LEVEL_RANK: Record<SecurityLevel, number> = { none: 0, pass: 1, warning: 2, issue: 3 }
+
+/** A value such as `0 low, 2 high` takes the worst level of its clauses. */
 function classifySecurityValue(value: string): SecurityLevel {
-  const normalized = value.trim().toLowerCase()
-  if (/\b(critical|high|unsafe|malicious|blocked|failed?|danger(?:ous)?)\b/.test(normalized)) return 'issue'
-  if (/\b(low|medium|warn(?:ing)?|review|unknown|unavailable|pending)\b/.test(normalized)) return 'warning'
-  if (/\b(safe|passed?|clean|none|no (?:alerts?|issues?)|0 alerts?)\b/.test(normalized)) return 'pass'
+  const clauses = value
+    .toLowerCase()
+    .split(/[,;|/]|\b(?:and|but)\b/)
+    .map((clause) => clause.trim())
+    .filter((clause) => clause !== '')
+  if (clauses.length === 0) return 'warning'
+  return clauses.map(classifySecurityClause).reduce((worst, level) =>
+    SECURITY_LEVEL_RANK[level] > SECURITY_LEVEL_RANK[worst] ? level : worst,
+  )
+}
+
+function classifySecurityClause(clause: string): SecurityLevel {
+  if (isZeroFinding(clause)) return 'pass'
+  if (/\b(critical|high|unsafe|malicious|blocked|failed?|danger(?:ous)?)\b/.test(clause)) return 'issue'
+  if (/\b(low|medium|warn(?:ing)?|review|unknown|unavailable|pending)\b/.test(clause)) return 'warning'
+  if (/\b(safe|passed?|clean|none)\b/.test(clause)) return 'pass'
   return 'warning'
+}
+
+/** `no high alerts`, `0 critical`, `none`, `critical: 0` — but never a clause carrying a non-zero count. */
+function isZeroFinding(clause: string): boolean {
+  if (/[1-9]/.test(clause)) return false
+  return /^(?:no|0|zero|none)\b/.test(clause) || /^[a-z][a-z ]*:\s*0$/.test(clause)
 }
 
 function invalidOutput(message: string, cause?: unknown): Result<never> {

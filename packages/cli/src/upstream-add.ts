@@ -120,6 +120,9 @@ function classifySecurityValue(value: string): SecurityLevel {
 
 function classifySecurityClause(clause: string): SecurityLevel {
   if (isZeroFinding(clause)) return 'pass'
+  // A negated pass word never passes: `not safe` and `isn't safe` are issues, `not passed` a warning.
+  if (/(?:\bnot|\bisn['’]t) (?:safe|clean)\b/.test(clause)) return 'issue'
+  if (/(?:\bnot|\bisn['’]t) (?:passed?|none)\b/.test(clause)) return 'warning'
   if (/\b(critical|high|unsafe|malicious|blocked|failed?|danger(?:ous)?)\b/.test(clause)) return 'issue'
   if (/\b(low|medium|warn(?:ing)?|review|unknown|unavailable|pending)\b/.test(clause)) return 'warning'
   if (/\b(safe|passed?|clean|none)\b/.test(clause)) return 'pass'

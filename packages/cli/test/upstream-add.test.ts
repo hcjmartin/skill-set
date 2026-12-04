@@ -71,9 +71,29 @@ describe('skills add JSON adapter', () => {
     ['no critical but malicious', 'issue'],
     ['2 alerts', 'warning'],
     ['medium', 'warning'],
+    ['safe', 'pass'],
+    ['clean', 'pass'],
+    ['passed', 'pass'],
+    ['not safe', 'issue'],
+    ['Not Clean', 'issue'],
+    ['unsafe', 'issue'],
+    ['not passed', 'warning'],
+    ['not pass', 'warning'],
+    ['not scanned', 'warning'],
+    ["isn't safe", 'issue'],
+    ['isn’t clean', 'issue'],
+    ['safe but not verified', 'warning'],
+    ['no alerts, not safe', 'issue'],
   ] as const)('classifies %j as %s', (value, level) => {
     expect(securityFindings({ snyk: value })).toEqual([{ provider: 'Snyk', value, level }])
   })
+
+  it.each(['not safe', 'unsafe', "isn't safe", 'not clean', 'not passed', 'safe but not verified'])(
+    'never classifies the negated label %j as a pass',
+    (value) => {
+      expect(securityFindings({ gen: value })[0]?.level).not.toBe('pass')
+    },
+  )
 
   it.each([
     ['CSI colour', '\u001b[31mhigh\u001b[0m', 'high'],

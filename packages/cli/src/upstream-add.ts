@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { ErrorCodes, SkillSetError, type Result } from './errors.ts'
-import { stripTerminalSequences, terminalLabel } from './terminal-text.ts'
+import { terminalLabel } from './terminal-text.ts'
 
 const securitySchema = z
   .object({
@@ -98,54 +98,46 @@ export function securityFindings(security: UpstreamSecurity | undefined): Securi
   const findings = values.flatMap(([provider, raw]) => {
     if (raw === undefined) return []
     const value = terminalLabel(raw)
-    // Classify with line breaks kept, so a new line separates clauses as a full stop does.
-    return [{ provider, value, level: classifySecurityValue(stripTerminalSequences(raw.replace(/[\t\v\f]/g, ' '))) }]
+    return [{ provider, value, level: classifySecurityLabel(value) }]
   })
   return findings.length === 0 ? [{ provider: 'Audit', value: 'no findings returned', level: 'none' }] : findings
 }
 
-const SECURITY_LEVEL_RANK: Record<SecurityLevel, number> = { none: 0, pass: 1, warning: 2, issue: 3 }
+// The pass grammar. A label passes only when the whole of it is a list of these items.
+const SEVERITY = String.raw`(?:low|medium|high|critical)(?:[- ](?:severity|risk))?`
+const NOUN = String.raw`(?:alerts?|issues?|findings?|vulnerabilit(?:y|ies)|problems?|threats?|malware)`
+const FOUND = String.raw`(?: found| detected)?`
+/** `no issues found`, `0 high-severity alerts`, `no known vulnerabilities`, `no criticals`, `critical: 0`. */
+const ZERO_FINDINGS = String.raw`(?:(?:no|0|zero|none) (?:known )?(?:${SEVERITY} ${NOUN}|${SEVERITY}s?|${NOUN})${FOUND}|(?:${SEVERITY}(?: ${NOUN})?|${NOUN})${FOUND} ?: ?0)`
+const PASS_ITEM = String.raw`(?:safe|clean|pass(?:ed)?|ok|secure|none${FOUND}|${ZERO_FINDINGS})`
+const PASS_LABEL = new RegExp(String.raw`^${PASS_ITEM}(?:(?: ?[,;]| and|\.) ${PASS_ITEM})*$`)
 
-/** A value such as `0 low, 2 high` takes the worst level of its clauses. */
-function classifySecurityValue(value: string): SecurityLevel {
-  const clauses = value
-    .toLowerCase()
-    // `critical: 0` reads as `0 critical` before `:` splits clauses; `no high alerts: 0` stays as it is.
-    .replace(/([a-z][a-z ]*?)\s*:\s*0(?![\d.])/g, (_match, words: string) =>
-      ZERO_FINDING.test(words.trim()) ? ` ${words} ` : ` 0 ${words} `,
-    )
-    .split(/[,;|/.:()\n\r]|\s+[-–—]+\s+|\b(?:and|but)\b/)
-    .map((clause) => clause.replace(/\s+/g, ' ').trim())
-    .filter((clause) => clause !== '')
-  if (clauses.length === 0) return 'warning'
-  return clauses.map(classifySecurityClause).reduce((worst, level) =>
-    SECURITY_LEVEL_RANK[level] > SECURITY_LEVEL_RANK[worst] ? level : worst,
-  )
-}
+/** Zero-finding phrases inside a label that is not a pass, removed before looking for problem words. */
+const ZERO_FINDINGS_IN_TEXT = new RegExp(String.raw`\b${ZERO_FINDINGS}(?=$|[\s,;:]|\.\s)`, 'g')
+/** Problem words, matched anywhere so that `no issuesmalicious` still counts. */
+const PROBLEM = /malware|malicious|vulnerab|compromis|infected|un-?safe|insecure|suspicious|fail|trojan|backdoor|exploit|blocked|danger|high|critical/
 
-/** A negation before a pass word, with an optional adverb: `not safe`, `not really safe`, `never passed`. */
-const NEGATED = String.raw`(?:\bnot|\bisn['’]t|\bnever|\bno longer)(?: [a-z]+)?`
-
-function classifySecurityClause(clause: string): SecurityLevel {
-  if (isZeroFinding(clause)) return 'pass'
-  // A negated pass word never passes: `not safe` and `never safe` are issues, `not passed` a warning.
-  if (new RegExp(`${NEGATED} (?:safe|clean)\\b`).test(clause)) return 'issue'
-  if (new RegExp(`${NEGATED} (?:passed?|none)\\b`).test(clause)) return 'warning'
-  if (/\b(critical|high|unsafe|malicious|blocked|failed?|danger(?:ous)?)\b/.test(clause)) return 'issue'
-  if (/\b(low|medium|warn(?:ing)?|review|unknown|unavailable|pending)\b/.test(clause)) return 'warning'
-  if (clause === 'none' || /\b(safe|passed?|clean)\b/.test(clause)) return 'pass'
-  return 'warning'
-}
+const PASS_WORD = String.raw`(?:safe|clean|pass(?:ed|es|ing)?|ok|secure)`
+const NEGATOR = String.raw`(?:not|never|no longer|neither|nor|cannot|without|hardly|barely|rarely|unlikely|(?:is|are|was|were|ai|do|does|did|wo|ca|could|would|should|has|have|had)n['’\`]?t)`
+/** A negated pass word: `not at all safe`, `isnt safe`, `0 passed`, `0/5 passed`, `no safe`, `safe=false`, `safe? no`. */
+const NEGATED_PASS = new RegExp(
+  [
+    String.raw`\b${NEGATOR}(?:[ -]\S+){0,3}?[ -]${PASS_WORD}\b`,
+    String.raw`\b(?:0+%?|zero|no|none|nothing)(?: ?(?:of|/) ?\d+)?[ -]${PASS_WORD}\b`,
+    String.raw`\b${PASS_WORD} ?[:=?] ?(?:0+|no|false|none)\b`,
+    String.raw`\b${PASS_WORD} 0+ ?(?:of|/) ?\d`,
+  ].join('|'),
+)
 
 /**
- * `no high alerts`, `0 critical`, `no critical issues`, `zero findings`: a negation followed by a
- * severity word and/or a finding noun, and nothing else. `no data` or `none available` is not a pass.
+ * A pass needs the whole label on the allowlist. Otherwise a problem word or a negated pass word
+ * makes it an issue, and anything else is a warning.
  */
-const ZERO_FINDING =
-  /^(?:no|0|zero|none) (?:(?:low|medium|high|critical)(?: (?:alerts?|issues?|findings?|vulnerabilit(?:y|ies)|problems?))?|(?:alerts?|issues?|findings?|vulnerabilit(?:y|ies)|problems?))$/
-
-function isZeroFinding(clause: string): boolean {
-  return ZERO_FINDING.test(clause)
+function classifySecurityLabel(value: string): SecurityLevel {
+  const label = value.toLowerCase().replace(/\s+/g, ' ').replace(/[\s.!?]+$/, '').trim()
+  if (PASS_LABEL.test(label)) return 'pass'
+  if (PROBLEM.test(label.replace(ZERO_FINDINGS_IN_TEXT, ' ')) || NEGATED_PASS.test(label)) return 'issue'
+  return 'warning'
 }
 
 function invalidOutput(message: string, cause?: unknown): Result<never> {

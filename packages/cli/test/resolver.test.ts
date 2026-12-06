@@ -8,6 +8,7 @@ import {
   buildAddInvocation,
   buildListInvocation,
   parseLocator,
+  reservedMembers,
   SKILLS_BIN_ENV,
   SKILLS_PIN,
   skillsUpstream,
@@ -89,6 +90,70 @@ const TABLE: Array<{
 describe('parseLocator', () => {
   it.each(TABLE)('$locator', (row) => {
     expect(parseLocator(row.locator)).toEqual({ source: row.source, skill: row.skill, ref: row.ref })
+  })
+})
+
+// SKI-168: any upstream skill name splits off, byte for byte. The `owner/repo@<x>` shorthand
+// reads a version-like x as a ref (upstream isVersionPin); an @ in a URL authority stays user-info.
+const SHA40 = '0123456789abcdef0123456789abcdef01234567'
+const NFC = 'café'
+const NFD = 'café'
+const NAME_TABLE: Array<{ locator: string; source: string; skill?: string; ref?: string; args: string[] }> = [
+  { locator: 'owner/repo@My_Helper', source: 'owner/repo', skill: 'My_Helper', args: ['owner/repo', '--skill', 'My_Helper'] },
+  { locator: 'owner/repo@dotted.name', source: 'owner/repo', skill: 'dotted.name', args: ['owner/repo', '--skill', 'dotted.name'] },
+  { locator: 'owner/repo@my--skill', source: 'owner/repo', skill: 'my--skill', args: ['owner/repo', '--skill', 'my--skill'] },
+  { locator: 'owner/repo@UPPER', source: 'owner/repo', skill: 'UPPER', args: ['owner/repo', '--skill', 'UPPER'] },
+  { locator: 'owner/repo@技能', source: 'owner/repo', skill: '技能', args: ['owner/repo', '--skill', '技能'] },
+  { locator: 'owner/repo@My Helper', source: 'owner/repo', skill: 'My Helper', args: ['owner/repo', '--skill', 'My Helper'] },
+  { locator: `owner/repo@${NFC}`, source: 'owner/repo', skill: NFC, args: ['owner/repo', '--skill', NFC] },
+  { locator: `owner/repo@${NFD}`, source: 'owner/repo', skill: NFD, args: ['owner/repo', '--skill', NFD] },
+  { locator: 'owner/repo@My_Helper#v1.0.0', source: 'owner/repo', skill: 'My_Helper', ref: 'v1.0.0', args: ['owner/repo#v1.0.0', '--skill', 'My_Helper'] },
+  // Version-like shorthand suffixes are refs.
+  { locator: 'owner/repo@1.2', source: 'owner/repo', ref: '1.2', args: ['owner/repo#1.2'] },
+  { locator: 'owner/repo@v2.0.1', source: 'owner/repo', ref: 'v2.0.1', args: ['owner/repo#v2.0.1'] },
+  { locator: 'owner/repo@1.0.0-beta.1', source: 'owner/repo', ref: '1.0.0-beta.1', args: ['owner/repo#1.0.0-beta.1'] },
+  { locator: `owner/repo@${SHA40}`, source: 'owner/repo', ref: SHA40, args: [`owner/repo#${SHA40}`] },
+  // Upstream's isCommitSha needs all 40 characters: an abbreviated SHA is a skill name.
+  { locator: 'owner/repo@abc1234', source: 'owner/repo', skill: 'abc1234', args: ['owner/repo', '--skill', 'abc1234'] },
+  { locator: 'owner/repo@v2', source: 'owner/repo', skill: 'v2', args: ['owner/repo', '--skill', 'v2'] },
+  // With a #ref, upstream reads the shorthand suffix as a skill even when version-like.
+  { locator: 'owner/repo@1.2#main', source: 'owner/repo', skill: '1.2', ref: 'main', args: ['owner/repo#main', '--skill', '1.2'] },
+  // A version-like suffix outside the shorthand is not split, as before.
+  { locator: 'https://github.com/o/r@1.2', source: 'https://github.com/o/r@1.2', args: ['https://github.com/o/r@1.2'] },
+  { locator: './vendor/skills@1.2', source: './vendor/skills@1.2', args: ['./vendor/skills@1.2'] },
+  // `/` or `:` after the last @ defeats the split.
+  { locator: 'owner/repo@feature/x', source: 'owner/repo@feature/x', args: ['owner/repo@feature/x'] },
+  { locator: 'owner/repo@a:b', source: 'owner/repo@a:b', args: ['owner/repo@a:b'] },
+  { locator: 'owner/repo@', source: 'owner/repo@', args: ['owner/repo@'] },
+  // Other source forms take any name too.
+  { locator: 'https://flocker.md/skills@My_Helper', source: 'https://flocker.md/skills', skill: 'My_Helper', args: ['https://flocker.md/skills', '--skill', 'My_Helper'] },
+  { locator: 'git@github.com:o/r@My_Helper', source: 'git@github.com:o/r', skill: 'My_Helper', args: ['git@github.com:o/r', '--skill', 'My_Helper'] },
+  { locator: './vendor/skills@My_Helper', source: './vendor/skills', skill: 'My_Helper', args: ['./vendor/skills', '--skill', 'My_Helper'] },
+  { locator: '@scope/pkg', source: '@scope/pkg', args: ['@scope/pkg'] },
+  { locator: '@scope/pkg@My_Helper', source: '@scope/pkg', skill: 'My_Helper', args: ['@scope/pkg', '--skill', 'My_Helper'] },
+  { locator: './node_modules/@scope/pkg', source: './node_modules/@scope/pkg', args: ['./node_modules/@scope/pkg'] },
+  // An @ in a URL authority is user-info unless a spec name follows.
+  { locator: 'https://user@proseify.xyz', source: 'https://user@proseify.xyz', args: ['https://user@proseify.xyz'] },
+  { locator: 'https://proseify.xyz@My_Helper', source: 'https://proseify.xyz@My_Helper', args: ['https://proseify.xyz@My_Helper'] },
+]
+
+describe('parseLocator: any upstream skill name (SKI-168)', () => {
+  it.each(NAME_TABLE)('$locator', (row) => {
+    expect(parseLocator(row.locator)).toEqual({ source: row.source, skill: row.skill, ref: row.ref })
+  })
+
+  it.each(NAME_TABLE)('buildAddInvocation $locator', (row) => {
+    const args = buildAddInvocation(row.locator).args
+    expect(args.slice(args.indexOf('add') + 1, args.indexOf('--yes'))).toEqual(row.args)
+  })
+
+  it('keeps NFC and NFD spellings distinct, byte for byte', () => {
+    expect(parseLocator(`owner/repo@${NFC}`).skill).not.toBe(parseLocator(`owner/repo@${NFD}`).skill)
+  })
+
+  it('refuses any spelling that installs into the reserved folder', () => {
+    const members = ['owner/repo@skill-sets', 'owner/repo@Skill-Sets', 'owner/repo@SKILL_SETS', 'owner/repo@skill.sets', 'owner/repo@-skill-sets-']
+    expect(reservedMembers(members)).toEqual(['owner/repo@skill-sets', 'owner/repo@Skill-Sets', 'owner/repo@-skill-sets-'])
   })
 })
 

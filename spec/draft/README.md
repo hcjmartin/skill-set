@@ -38,7 +38,7 @@ Locators are opaque to this format: their grammar is owned by the resolver an im
 
 The reference resolver checks out pinned refs through `git clone --branch`, so its pins must name a tag or branch; commit SHAs are not supported.
 
-A member's **skill name** is the directory name of its installed folder — `.agents/skills/<skill-name>/` — as determined by the resolver at installation. Skill names are lowercase alphanumerics with single hyphens.
+A member's **skill name** is the directory name of its installed folder — `.agents/skills/<skill-name>/` — as determined by the resolver at installation. The set-name pattern does not bind member skills: a locator may name any skill its resolver installs (the reference CLI passes the name to `npx skills` unchanged, so `owner/repo@My_Helper` is a valid member). The installed folder name is the resolver's sanitized form of that name; for the reference resolver it is lowercase and drawn from `a-z`, `0-9`, `.`, `_` and `-`, starting with a letter, digit or underscore (`My_Helper` installs as `my_helper`).
 
 ## 2. Validation rules
 

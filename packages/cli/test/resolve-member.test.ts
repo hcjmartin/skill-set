@@ -249,6 +249,7 @@ describe('resolveMember: bare-domain well-known members (SKI-113 workaround)', (
     expect(calls).toEqual([['-y', expect.stringMatching(/^skills@/), 'add', 'https://proseify.xyz', '--skill', 'anti-prose-slop', '--yes']])
     expect(result.data).toEqual({
       skill: 'anti-prose-slop',
+      lockKey: 'anti-prose-slop',
       computedHash: specFolderHash(join(cwd, SKILLS_DIR, 'anti-prose-slop')),
       sourceType: 'well-known',
     })
@@ -363,5 +364,79 @@ describe('locateMember (finds already-installed skills)', () => {
     const result = locateMember('   ', { cwd: project() })
     expect(result.ok).toBe(false)
     if (!result.ok) expect(result.error.code).toBe(ErrorCodes.RESOLVE_FAILED)
+  })
+})
+
+// SKI-168: upstream (skills@1.7.0) accepts any frontmatter name. It keys git installs in
+// skills-lock.json by that raw name and installs into its sanitizeName folder.
+describe('non-spec skill names (SKI-168)', () => {
+  /** Lock key `name`, folder `folder` — the shape upstream leaves behind. */
+  function upstreamProject(name: string, folder: string): string {
+    const cwd = project()
+    writeLock(cwd, { [name]: entry('owner/repo') })
+    addFolder(cwd, folder)
+    return cwd
+  }
+
+  it.each([
+    ['owner/repo@My_Helper', 'My_Helper', 'my_helper'],
+    ['owner/repo@my_helper', 'My_Helper', 'my_helper'],
+    ['owner/repo@dotted.name', 'dotted.name', 'dotted.name'],
+    ['owner/repo@my--skill', 'my--skill', 'my-skill'],
+    ['owner/repo@Café Notes', 'Café Notes', 'caf-notes'],
+    ['owner/repo@技能', '技能', 'unnamed-skill'],
+  ])('locateMember finds %s via lock key %s and folder %s', (locator, name, folder) => {
+    const cwd = upstreamProject(name, folder)
+    const result = locateMember(locator, { cwd })
+    expect(result.ok, result.ok ? '' : result.error.message).toBe(true)
+    if (!result.ok) return
+    expect(result.data).toMatchObject({ skill: folder, lockKey: name, sourceType: 'github' })
+    expect(result.data.computedHash).toBe(specFolderHash(join(cwd, SKILLS_DIR, folder)))
+  })
+
+  it('locateMember resolves an unnamed member whose lock key is a non-spec name to its folder', () => {
+    const cwd = upstreamProject('My_Helper', 'my_helper')
+    const result = locateMember('owner/repo', { cwd })
+    expect(result.ok, result.ok ? '' : result.error.message).toBe(true)
+    if (result.ok) expect(result.data).toMatchObject({ skill: 'my_helper', lockKey: 'My_Helper' })
+  })
+
+  it('locateMember refuses a named member that installs into the reserved folder', () => {
+    const result = locateMember('owner/repo@Skill-Sets', { cwd: project() })
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.error.code).toBe(ErrorCodes.RESERVED_NAME)
+  })
+
+  it('resolveMember passes the exact name and records the sanitized folder', async () => {
+    const cwd = project()
+    const calls: string[][] = []
+    const runner: CommandRunner = async (_command, args) => {
+      calls.push([...args])
+      writeLock(cwd, { My_Helper: entry('owner/repo') })
+      addFolder(cwd, 'my_helper')
+      return {
+        ok: true,
+        data: { exitCode: 0, stdout: JSON.stringify([{ name: 'My_Helper', status: 'installed', security: null }]), stderr: '' },
+      }
+    }
+    const result = await resolveMember('owner/repo@My_Helper', { cwd, runner })
+    expect(result.ok, result.ok ? '' : result.error.message).toBe(true)
+    if (!result.ok) return
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.slice(calls[0]!.indexOf('add'))).toEqual(['add', 'owner/repo', '--skill', 'My_Helper', '--yes', '--json'])
+    expect(result.data).toMatchObject({ skill: 'my_helper', lockKey: 'My_Helper' })
+    expect(result.data.computedHash).toBe(specFolderHash(join(cwd, SKILLS_DIR, 'my_helper')))
+  })
+
+  it('resolveMember refuses a named member that installs into the reserved folder before any spawn', async () => {
+    const calls: string[][] = []
+    const runner: CommandRunner = async (_command, args) => {
+      calls.push([...args])
+      return { ok: true, data: { exitCode: 0, stdout: '[]', stderr: '' } }
+    }
+    const result = await resolveMember('owner/repo@SKILL-SETS', { cwd: project(), runner })
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.error.code).toBe(ErrorCodes.RESERVED_NAME)
+    expect(calls).toEqual([])
   })
 })

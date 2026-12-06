@@ -13,6 +13,7 @@ import {
   SETS_DIR_RESTORED_NOTICE,
   snapshotSetsDir,
 } from '../resolver.ts'
+import { findLockKey, installedSkillName } from '../skill-name.ts'
 import { formatInvocation, splitFlags, usageError, type CommandContext, type CommandResult } from './context.ts'
 
 export const REMOVE_USAGE = 'skill-set remove <set>'
@@ -199,8 +200,11 @@ function referenceCount(
   if (existsSync(lockPath)) {
     const upstream = parseSkillsLock(readFileSync(lockPath, 'utf8'), { filename: 'skills-lock.json' })
     if (!upstream.ok) return upstream
+    const keys = Object.keys(upstream.data.skills)
     for (const skill of mine.keys()) {
-      const entry = upstream.data.skills[skill]
+      // `mine` holds folder names; upstream keys git installs by the raw skill name.
+      const key = findLockKey(keys, skill)
+      const entry = key === undefined ? undefined : upstream.data.skills[key]
       if (entry !== undefined) sourceOf.set(skill, entry.source)
     }
   }
@@ -212,7 +216,8 @@ function referenceCount(
     if (!otherManifest.ok) return otherManifest
     for (const locator of otherManifest.data.skills) {
       const parsed = parseLocator(locator)
-      if (parsed.skill !== undefined && mine.has(parsed.skill)) shared.set(parsed.skill, 'shared with another set')
+      const named = parsed.skill === undefined ? undefined : installedSkillName(parsed.skill)
+      if (named !== undefined && mine.has(named)) shared.set(named, 'shared with another set')
       const located = locateMember(locator, { cwd: ctx.cwd })
       if (located.ok && mine.has(located.data.skill)) shared.set(located.data.skill, 'shared with another set')
       for (const [skill, source] of sourceOf) {

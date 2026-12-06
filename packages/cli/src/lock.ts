@@ -4,6 +4,7 @@ import { ErrorCodes, SkillSetError, type Result } from './errors.ts'
 import { setHash } from './hash.ts'
 import { compareUtf8, parseStrictJson } from './json.ts'
 import { NAME_PATTERN, SEMVER_PATTERN } from './manifest.ts'
+import { INSTALLED_NAME_PATTERN } from './skill-name.ts'
 import { structuralIssues } from './zod-issues.ts'
 
 export const LOCK_SUFFIX = '.skill-set.lock.json'
@@ -11,7 +12,8 @@ export const SET_LOCK_VERSION = 1
 const HEX64 = /^[a-f0-9]{64}$/
 
 const memberSchema = z.strictObject({
-  skill: z.string().min(1).regex(NAME_PATTERN),
+  // The installed folder name: any upstream skill name, sanitized (SKI-168).
+  skill: z.string().min(1).regex(INSTALLED_NAME_PATTERN),
   computedHash: z.string().regex(HEX64, 'must be a lowercase sha256 hex digest'),
   sourceType: z.string().min(1).optional(),
   ref: z.string().min(1).optional(),

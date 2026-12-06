@@ -18,13 +18,14 @@ export async function cmdUpdate(args: string[], ctx: CommandContext): Promise<Co
 
   // Every member must be locatable before anything updates — aggregate what is not.
   const members: Array<{ locator: string; skill: string }> = []
+  // Upstream `update` matches skills-lock.json keys (raw names), not folder names.
   const skills = new Set<string>()
   const problems: string[] = []
   for (const locator of manifest.data.skills) {
     const located = locateMember(locator, { cwd: ctx.cwd })
     if (located.ok) {
       members.push({ locator, skill: located.data.skill })
-      skills.add(located.data.skill)
+      skills.add(located.data.lockKey ?? located.data.skill)
     } else problems.push(`${locator}: ${located.error.message}`)
   }
   if (problems.length > 0) {

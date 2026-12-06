@@ -384,17 +384,33 @@ export type CommandRunner = (
 /** Every upstream spawn goes through here: the override target is checked, then the pinned CLI runs. */
 export async function runUpstream(
   invocation: SkillsInvocation,
-  opts: { cwd: string; runner?: CommandRunner | undefined; extraArgs?: readonly string[] | undefined; capture: boolean },
+  opts: {
+    cwd: string
+    runner?: CommandRunner
+    extraArgs?: readonly string[]
+    onInvocation?: (invocation: SkillsInvocation) => void
+    capture: boolean
+  },
 ): Promise<Result<SpawnOutcome>> {
   const target = skillsUpstream.check()
   if (!target.ok) return target
   const args =
     opts.extraArgs === undefined || opts.extraArgs.length === 0 ? invocation.args : [...invocation.args, ...opts.extraArgs]
+  opts.onInvocation?.({ ...invocation, args })
   return (opts.runner ?? runCommand)(invocation.command, args, { cwd: opts.cwd, env: invocation.env, capture: opts.capture })
 }
 
 export interface Resolver {
   resolve(locator: string, opts: { cwd: string }): Promise<Result<ResolvedMember>>
+}
+
+interface ResolveOptions {
+  cwd: string
+  runner?: CommandRunner
+  extraArgs?: readonly string[]
+  onInvocation?: (invocation: SkillsInvocation) => void
+  onSetsDirRestored?: () => void
+  onUpstreamOutput?: (output: string) => void
 }
 
 /**
@@ -403,13 +419,7 @@ export interface Resolver {
  */
 export async function resolveMember(
   locator: string,
-  opts: {
-    cwd: string
-    runner?: CommandRunner
-    extraArgs?: readonly string[]
-    onSetsDirRestored?: () => void
-    onUpstreamOutput?: (output: string) => void
-  },
+  opts: ResolveOptions,
 ): Promise<Result<ResolvedMember>> {
   if (locator.trim() === '') {
     return fail(ErrorCodes.RESOLVE_FAILED, 'A member skill locator must be a non-empty string')
@@ -423,9 +433,8 @@ export async function resolveMember(
   // An explicit @skill already narrows the upstream selection to one. For an unnamed
   // locator, use the pinned CLI's documented --list mode before the mutating add spawn.
   if (parsed.skill === undefined) {
-    const probe = await probeMemberCount(locator, opts)
+    const probe = await probeSingleMember(locator, parsed, opts)
     if (!probe.ok) return probe
-    if (probe.data !== 1) return preInstallDiscoveryFailure(locator, parsed.source, probe.data)
   }
 
   const existingLock = readLockSkills(opts.cwd)
@@ -437,7 +446,7 @@ export async function resolveMember(
   const guard = snapshotSetsDir(opts.cwd)
 
   const invocation = buildAddInvocation(locator)
-  const run = await runUpstream(invocation, { cwd: opts.cwd, runner: opts.runner, extraArgs: opts.extraArgs, capture: true })
+  const run = await runUpstream(invocation, { ...opts, capture: true })
   if (restoreSetsDir(opts.cwd, guard)) opts.onSetsDirRestored?.()
   if (!run.ok) return run
 
@@ -580,18 +589,14 @@ function pickWellKnownInstall(
   )
 }
 
-async function probeMemberCount(
+async function probeSingleMember(
   locator: string,
-  opts: {
-    cwd: string
-    runner?: CommandRunner
-    extraArgs?: readonly string[]
-    onSetsDirRestored?: () => void
-  },
-): Promise<Result<number>> {
+  { source, ref }: ParsedLocator,
+  opts: ResolveOptions,
+): Promise<Result<void>> {
   const invocation = buildListInvocation(locator)
   const guard = snapshotSetsDir(opts.cwd)
-  const run = await runUpstream(invocation, { cwd: opts.cwd, runner: opts.runner, extraArgs: opts.extraArgs, capture: true })
+  const run = await runUpstream(invocation, { ...opts, capture: true })
   if (restoreSetsDir(opts.cwd, guard)) opts.onSetsDirRestored?.()
   if (!run.ok) return run
   if (run.data.exitCode !== 0) {
@@ -606,8 +611,8 @@ async function probeMemberCount(
   }
 
   const plain = stripTerminalSequences(`${run.data.stdout}\n${run.data.stderr}`)
-  const count = plain.match(/\bFound ([1-9]\d*) skills?\b/)?.[1]
-  if (count === undefined) {
+  const found = plain.match(/\bFound ([1-9]\d*) skills?\b/)
+  if (found === null) {
     return fail(
       ErrorCodes.RESOLVE_FAILED,
       `Probing ${JSON.stringify(locator)} failed: the skills CLI did not report how many skills are available`,
@@ -617,16 +622,26 @@ async function probeMemberCount(
       },
     )
   }
-  return { ok: true, data: Number.parseInt(count, 10) }
-}
+  const count = Number(found[1])
+  if (count === 1) return { ok: true, data: undefined }
 
-function preInstallDiscoveryFailure(locator: string, source: string, count: number): Result<never> {
+  // Upstream indents names by two spaces and descriptions by four after the optional guide.
+  const list = plain.split(/^(?:[◇o] {2})?Available Skills$/m, 2)[1] ?? ''
+  const candidates = Array.from(list.matchAll(/^(?:[│|] {2})? {2}(\S[^\r\n]*)$/gm), (row) => row[1]!.trimEnd())
+  const shown = candidates.slice(0, 2)
+  const overflow = count > shown.length ? `, and ${count - shown.length} more` : ''
+  const preview = shown.length > 0 ? ` (${shown.join(', ')}${overflow})` : ''
+  const skill = candidates.find((name) => NAME_PATTERN.test(name) && name !== RESERVED_SKILL_NAME) ?? '<skill-name>'
+  const example = `${source}@${skill}${ref === undefined ? '' : `#${ref}`}`
+  const target = ref === undefined ? source : `${source}#${ref}`
+  const argument = /^[\w./:@#%+=,-]+$/.test(target) ? target : `'${target.replaceAll("'", "'\\''")}'`
+  const listCommand = `npx skills add ${stripTerminalSequences(argument).replaceAll('\n', '\\n')} --list`
   return fail(
     ErrorCodes.RESOLVE_AMBIGUOUS,
-    `Member ${JSON.stringify(locator)} matches ${count} available skills. A set member must resolve to exactly one skill. Nothing was installed.`,
+    `Member ${JSON.stringify(locator)} matches ${count} available skills${preview}. A set member must resolve to exactly one skill. Nothing was installed.`,
     {
-      hint: `Name the skill in the set member, e.g. ${JSON.stringify(`${source}@<skill-name>`)}.`,
-      data: { locator, source, count },
+      hint: `Name one skill explicitly, e.g. ${JSON.stringify(example)}. Run "${listCommand}" to see the available names.`,
+      data: { locator, source, count, candidates },
     },
   )
 }

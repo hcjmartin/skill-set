@@ -1,11 +1,11 @@
 import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
-import { ErrorCodes, SkillSetError, type Result } from './errors.ts'
+import { ErrorCodes, memberFailure, memberFailureHint, SkillSetError, type Result } from './errors.ts'
 import { createSetLock, type SetLock, type SetLockMember } from './lock.ts'
 import type { Manifest } from './manifest.ts'
 import { SETS_DIR } from './project.ts'
-import { buildAddInvocation, locateMember, resolveMember, type CommandRunner, type SkillsInvocation } from './resolver.ts'
+import { locateMember, resolveMember, type CommandRunner, type SkillsInvocation } from './resolver.ts'
 import { plural } from './text.ts'
 import type { Ui } from './ui.ts'
 
@@ -25,21 +25,21 @@ export async function stageManifestMembers(
     extraArgs?: readonly string[]
     label: string
     locators?: readonly string[]
-    onStage?: (locator: string, invocation: SkillsInvocation) => void
+    onInvocation?: (invocation: SkillsInvocation) => void
   },
 ): Promise<Result<StagedManifest>> {
   const staging = createStagingProject(opts.cwd)
   if (!staging.ok) return staging
   const members: Record<string, SetLockMember> = {}
-  const failed: Array<{ locator: string; code: string; message: string }> = []
+  const failed: ReturnType<typeof memberFailure>[] = []
   const locators = opts.locators ?? manifest.skills
   try {
     for (const locator of locators) {
-      opts.onStage?.(locator, buildAddInvocation(locator))
       const resolved = await resolveMember(locator, {
         cwd: staging.data,
         runner: opts.runner,
         extraArgs: opts.extraArgs,
+        onInvocation: opts.onInvocation,
       })
       if (resolved.ok) {
         const { skill, computedHash, sourceType, ref } = resolved.data
@@ -49,7 +49,7 @@ export async function stageManifestMembers(
           ...(sourceType === undefined ? {} : { sourceType }),
           ...(ref === undefined ? {} : { ref }),
         }
-      } else failed.push({ locator, code: resolved.error.code, message: resolved.error.message })
+      } else failed.push(memberFailure(locator, resolved.error))
     }
     if (failed.length > 0) {
       removeStagingProject(opts.cwd, staging.data)
@@ -58,7 +58,7 @@ export async function stageManifestMembers(
         error: new SkillSetError(
           ErrorCodes.INSTALL_FAILED,
           `Cannot ${opts.label} — ${failed.length} of ${plural(locators.length, 'member skill')} failed to resolve in a clean staging project:\n  - ${failed.map((f) => `${f.locator}: ${f.message}`).join('\n  - ')}`,
-          { hint: 'Fix the failing remote skill locators and try again.', data: { name: manifest.name, failed } },
+          { hint: memberFailureHint(failed, 'Fix the failing remote skill locators and try again.'), data: { name: manifest.name, failed } },
         ),
       }
     }

@@ -368,8 +368,7 @@ describe('locateMember (finds already-installed skills)', () => {
   })
 })
 
-// SKI-168: upstream (skills@1.7.0) accepts any frontmatter name. It keys git installs in
-// skills-lock.json by that raw name and installs into its sanitizeName folder.
+// Upstream keys git installs by the raw skill name and installs into its sanitized folder.
 describe('non-spec skill names (SKI-168)', () => {
   /** Lock key `name`, folder `folder` — the shape upstream leaves behind. */
   function upstreamProject(name: string, folder: string): string {

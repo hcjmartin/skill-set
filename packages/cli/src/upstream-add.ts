@@ -65,7 +65,6 @@ export function selectInstalledResult(
     (entry): entry is UpstreamInstalledResult =>
       entry.status === 'installed' &&
       entry.name !== undefined &&
-      // Upstream `filterSkills` matches --skill case-insensitively, then reports the frontmatter name.
       (expectedName === undefined || entry.name.toLowerCase() === expectedName.toLowerCase()),
   )
   if (installed.length === 1) return { ok: true, data: installed[0]! }

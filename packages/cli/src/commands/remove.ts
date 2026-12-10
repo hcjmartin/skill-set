@@ -202,7 +202,6 @@ function referenceCount(
     if (!upstream.ok) return upstream
     const keys = Object.keys(upstream.data.skills)
     for (const skill of mine.keys()) {
-      // `mine` holds folder names; upstream keys git installs by the raw skill name.
       const key = findLockKey(keys, skill)
       const entry = key === undefined ? undefined : upstream.data.skills[key]
       if (entry !== undefined) sourceOf.set(skill, entry.source)

@@ -93,8 +93,6 @@ describe('parseLocator', () => {
   })
 })
 
-// SKI-168: any upstream skill name splits off, byte for byte. The `owner/repo@<x>` shorthand
-// reads a version-like x as a ref (upstream isVersionPin); an @ in a URL authority stays user-info.
 const SHA40 = '0123456789abcdef0123456789abcdef01234567'
 const NFC = 'café'
 const NFD = 'café'

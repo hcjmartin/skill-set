@@ -12,7 +12,6 @@ export const SET_LOCK_VERSION = 1
 const HEX64 = /^[a-f0-9]{64}$/
 
 const memberSchema = z.strictObject({
-  // The installed folder name: any upstream skill name, sanitized (SKI-168).
   skill: z.string().min(1).regex(INSTALLED_NAME_PATTERN),
   computedHash: z.string().regex(HEX64, 'must be a lowercase sha256 hex digest'),
   sourceType: z.string().min(1).optional(),

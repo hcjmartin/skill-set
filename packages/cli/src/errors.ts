@@ -54,7 +54,7 @@ export class SkillSetError extends Error {
 
 export type Result<T> = { ok: true; data: T } | { ok: false; error: SkillSetError }
 
-/** Preserve discovery details when several resolver results share one command error. */
+/** Keeps an ambiguous member's matching skills when several failures share one error. */
 export function memberFailure(locator: string, error: SkillSetError) {
   return {
     locator,

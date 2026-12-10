@@ -47,15 +47,7 @@ export interface ParsedLocator {
 }
 
 /**
- * Locator grammar (spec §1 examples): `<source>[@<skill>][#<ref>]`. The trailing #ref splits
- * first. The last @ then names the skill when what follows is non-empty and has no `/` or `:`,
- * and a path-like source precedes it, so `git@github.com:owner/repo` and bare `git@host` stay
- * whole. Upstream accepts any frontmatter name, so the skill is kept byte for byte: no case
- * folding, no Unicode normalisation (SKI-168). Two exceptions:
- * - In the `owner/repo@<x>` shorthand without a #ref, a version-like `x` is a ref (upstream
- *   `isVersionPin`); elsewhere a version-like `x` splits only if it is a spec name, as before.
- * - An @ inside a URL authority (`https://a@b`) reads as user-info unless `b` is a spec name,
- *   as before: `https://user@example.com` and well-known `https://domain@skill` look alike.
+ * Parses a set member locator, `<source>[@<skill>][#<ref>]` (spec §1), following the upstream `skills` CLI's rules.
  */
 export function parseLocator(locator: string): ParsedLocator {
   let rest = locator
@@ -235,10 +227,7 @@ function withTelemetryOptOut(args: string[]): SkillsInvocation {
   return { command, args: [...prefix, ...args], env }
 }
 
-/**
- * Members whose locator explicitly names a skill that would install into the reserved folder
- * (`Skill-Sets` does too); installers refuse these before any fetch or spawn.
- */
+/** Members whose locator explicitly names the reserved skill; installers refuse these before any fetch or spawn. */
 export function reservedMembers(skills: readonly string[]): string[] {
   return skills.filter((locator) => namesReservedSkill(parseLocator(locator).skill))
 }
@@ -325,27 +314,16 @@ function dropSkillsLockEntry(cwd: string, skill: string): void {
 }
 
 export interface ResolvedMember {
-  /** The installed folder name under the skills dir (spec §1 skill name; what a set-lock records). */
+  /** The installed folder name under the skills dir */
   skill: string
-  /**
-   * The skill's skills-lock.json key, when it has one: upstream keys git installs by the raw
-   * frontmatter name (`My_Helper`), which `skills update` matches; the folder is `my_helper`.
-   */
   lockKey?: string
-  /** The spec §6 content hash — what a set-lock records. */
   computedHash: string
   sourceType?: string
   ref?: string
-  /** Structured audit data from `skills add --json`. */
   security?: UpstreamSecurity
 }
 
-/**
- * Finds a member's already-installed skill without spawning anything: a named locator maps
- * to the folder upstream installs it into and the lock entry that sanitizes to that folder;
- * an unnamed one must match its source byte-for-byte (and ref when pinned) against exactly one
- * skills-lock.json entry. Used by commands that must never install.
- */
+/** Finds a member's installed skill without spawning anything, for commands that must never install. */
 export function locateMember(locator: string, opts: { cwd: string }): Result<ResolvedMember> {
   if (locator.trim() === '') {
     return fail(ErrorCodes.RESOLVE_FAILED, "A member skill locator must be a non-empty string")
@@ -662,7 +640,6 @@ async function probeSingleMember(
   const count = Number(found[1])
   if (count === 1) return { ok: true, data: undefined }
 
-  // Upstream indents names by two spaces and descriptions by four after the optional guide.
   const list = plain.split(/^(?:[◇o] {2})?Available Skills$/m, 2)[1] ?? ''
   const candidates = Array.from(list.matchAll(/^(?:[│|] {2})? {2}(\S[^\r\n]*)$/gm), (row) => row[1]!.trimEnd())
   const shown = candidates.slice(0, 2)

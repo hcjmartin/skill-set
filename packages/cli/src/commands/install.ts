@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { ErrorCodes, SkillSetError } from '../errors.ts'
+import { ErrorCodes, memberFailure, memberFailureHint, SkillSetError } from '../errors.ts'
 import { specFolderHash } from '../hash.ts'
 import type { Manifest } from '../manifest.ts'
 import { loadAllManifests, loadLockIfPresent, loadManifest } from '../project.ts'
@@ -106,14 +106,13 @@ export async function installSet(ctx: CommandContext, name: string): Promise<Com
     computedHash: string
     security?: UpstreamSecurity
   }> = []
-  const failed: Array<{ locator: string; code: string; message: string }> = []
+  const failed: ReturnType<typeof memberFailure>[] = []
   const total = manifest.data.skills.length
   for (const locator of skipped) ctx.ui.progress({ event: 'member:skipped', locator })
   const expansion = watchForUpstreamExpansion(ctx.ui)
   try {
     // Sequential on purpose: the upstream CLI and its project lock are not concurrency-safe.
     for (const p of pending) {
-      ctx.ui.out(ctx.ui.style('dim', `running: ${formatInvocation(buildAddInvocation(p.locator), ctx.passthrough)}`))
       if (ctx.ui.interactive) ctx.ui.out(ctx.ui.style('dim', 'press e to expand'))
       const parsed = parseLocator(p.locator)
       ctx.ui.progress({ event: 'member:start', locator: p.locator, index: manifest.data.skills.indexOf(p.locator) + 1, total })
@@ -121,6 +120,7 @@ export async function installSet(ctx: CommandContext, name: string): Promise<Com
         cwd: ctx.cwd,
         runner: ctx.runner,
         extraArgs: ctx.passthrough,
+        onInvocation: (invocation) => ctx.ui.out(ctx.ui.style('dim', `running: ${formatInvocation(invocation)}`)),
         onSetsDirRestored: () => ctx.ui.out(ctx.ui.style('yellow', SETS_DIR_RESTORED_NOTICE)),
         onUpstreamOutput: (output) => {
           const text = upstreamTail(output)
@@ -137,7 +137,7 @@ export async function installSet(ctx: CommandContext, name: string): Promise<Com
         })
         ctx.ui.progress({ event: 'member:done', locator: p.locator, skill: resolved.data.skill, computedHash: resolved.data.computedHash })
       } else {
-        failed.push({ locator: p.locator, code: resolved.error.code, message: resolved.error.message })
+        failed.push(memberFailure(p.locator, resolved.error))
         ctx.ui.progress({ event: 'member:failed', locator: p.locator, code: resolved.error.code, message: resolved.error.message })
       }
     }
@@ -157,7 +157,7 @@ export async function installSet(ctx: CommandContext, name: string): Promise<Com
       error: new SkillSetError(
         ErrorCodes.INSTALL_FAILED,
         `${failed.length} of ${plural(manifest.data.skills.length, 'member skill')} failed to install:\n  - ${failed.map((f) => `${f.locator}: ${f.message}`).join('\n  - ')}`,
-        { hint: 'Fix the failing skills and re-run.', data: summary },
+        { hint: memberFailureHint(failed, 'Fix the failing skills and re-run.'), data: summary },
       ),
     }
   }

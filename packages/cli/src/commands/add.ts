@@ -409,8 +409,8 @@ async function verifyReceipt(
         extraArgs: ctx.passthrough,
         locators: preExistingLocators,
         label: `verify set ${JSON.stringify(name)}`,
-        onStage: (_locator, invocation) => {
-          ctx.ui.out(ctx.ui.style('dim', `verifying published content: ${formatInvocation(invocation, ctx.passthrough)}`))
+        onInvocation: (invocation) => {
+          ctx.ui.out(ctx.ui.style('dim', `verifying published content: ${formatInvocation(invocation)}`))
         },
       })
       if (!staged.ok) {
@@ -527,14 +527,16 @@ function verificationCouldNotRun(
   reason: string,
 ): Result<never> {
   const removed = rollbackAdd(ctx.cwd, name, preFolders)
+  const stagingFailure = cause.code === ErrorCodes.INSTALL_FAILED ? cause : undefined
+  const explanation = stagingFailure === undefined ? reason + '.' : `${reason}.\n${stagingFailure.message}`
   return {
     ok: false,
     error: new SkillSetError(
       ErrorCodes.RECEIPT_MISMATCH,
-      `The skill set ${JSON.stringify(name)} could not be verified — ${reason}.\nNothing was kept: the set files were removed.`,
+      `The skill set ${JSON.stringify(name)} could not be verified — ${explanation}\nNothing was kept: the set files were removed.`,
       {
-        hint: 'Fix the remote skill locators and try again.',
-        data: { name, cause: { code: cause.code, message: cause.message }, removedSkills: removed },
+        hint: stagingFailure?.hint ?? 'Fix the remote skill locators and try again.',
+        data: { name, cause: { code: cause.code, message: cause.message, data: stagingFailure?.data }, removedSkills: removed },
       },
     ),
   }

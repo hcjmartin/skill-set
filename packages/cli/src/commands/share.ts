@@ -71,8 +71,8 @@ export async function cmdShare(args: string[], ctx: CommandContext): Promise<Com
     runner: ctx.runner,
     extraArgs: ctx.passthrough,
     label: `share ${JSON.stringify(name)}`,
-    onStage: (_locator, invocation) => {
-      ctx.ui.out(ctx.ui.style('dim', `staging: ${formatInvocation(invocation, ctx.passthrough)}`))
+    onInvocation: (invocation) => {
+      ctx.ui.out(ctx.ui.style('dim', `staging: ${formatInvocation(invocation)}`))
     },
   })
   if (!staged.ok) return staged

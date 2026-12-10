@@ -181,6 +181,7 @@ describe('authoring round-trip: init → install → lock → build → verify �
     expect(fake.calls[0]).toEqual(['npx', '-y', 'skills@1.7.0', 'add', 'hcjmartin/alpha-repo', '--skill', 'alpha', '--yes', '--json'])
     expect(fake.calls[1]).toEqual(['npx', '-y', 'skills@1.7.0', 'add', 'hcjmartin/beta-repo', '--list'])
     expect(fake.calls[2]).toEqual(['npx', '-y', 'skills@1.7.0', 'add', 'hcjmartin/beta-repo', '--yes', '--json'])
+    expect(out.split('\n').filter((line) => line.startsWith('running:'))).toEqual(fake.calls.map((call) => `running: ${call.join(' ')}`))
   })
 
   it('lock records the installed content', async () => {
@@ -950,27 +951,53 @@ describe('multi-skill members are rejected before install', () => {
       calls.push([command, ...args])
       if (args.includes('--list')) {
         expect(opts?.capture).toBe(true)
-        return { ok: true, data: { exitCode: 0, stdout: '\u001b[?25h◇ Found \u001b[32m2\u001b[0m skills\n', stderr: '' } }
+        const stdout = [
+          '\u001b[?25h◇  Found \u001b[32m4\u001b[0m skills',
+          '│', '◇  Available Skills', 'Example Group',
+          '│', '│    \u001b[36mone\u001b[0m', '│', '│      description',
+          '│', '│    two', 'General', '│', '│    three', '│', '│    four',
+          '└  Use --skill <name> to install specific skills',
+        ].join('\n')
+        return { ok: true, data: { exitCode: 0, stdout, stderr: '' } }
       }
       return fake.runner(command, args, opts)
     }
   }
 
-  it('install writes no skill folder or upstream lock entry', async () => {
+  it.each([['install', 'running'], ['share', 'staging']])('%s prints only its probe and writes no skill folder or upstream lock entry', async (command, label) => {
     const cwd = project()
     const fake = fakeSkills(cwd)
     await cli(cwd, fake, ['init', 'multi', 'owner/multi-repo'])
     const calls: string[][] = []
 
-    const { code, err } = await cli(cwd, { ...fake, runner: rejectsAsMulti(fake, calls) }, ['install', 'multi'])
+    const { code, out, err } = await cli(cwd, { ...fake, runner: rejectsAsMulti(fake, calls) }, [command, 'multi', '--yes'])
 
     expect(code).toBe(1)
-    expect(err).toContain('matches 2 available skills')
+    expect(err).toContain('matches 4 available skills (one, two, and 2 more)')
+    expect(err).toContain('Name one skill explicitly, e.g. "owner/multi-repo@one". Run "npx skills add owner/multi-repo --list" to see the available names.')
     expect(err).toContain('Nothing was installed')
     expect(calls).toEqual([['npx', '-y', 'skills@1.7.0', 'add', 'owner/multi-repo', '--list']])
+    expect(out.split('\n').filter((line) => line.startsWith(`${label}:`))).toEqual([`${label}: ${calls[0]!.join(' ')}`])
     expect(existsSync(join(cwd, 'skills-lock.json'))).toBe(false)
     expect(existsSync(join(cwd, SKILLS_DIR, 'one'))).toBe(false)
     expect(existsSync(join(cwd, SKILLS_DIR, 'two'))).toBe(false)
+  })
+
+  it('keeps all candidates on the failed member in JSON and preserves the ref in the fix', async () => {
+    const cwd = project()
+    const fake = fakeSkills(cwd)
+    await cli(cwd, fake, ['init', 'multi', 'owner/multi-repo#v1'])
+    const { out } = await cli(cwd, { ...fake, runner: rejectsAsMulti(fake, []) }, ['install', 'multi', '--json'])
+    expect(JSON.parse(out)).toMatchObject({
+      ok: false, command: 'install', error: {
+        code: 'ERR_SKILLSET_INSTALL_FAILED',
+        hint: 'Name one skill explicitly, e.g. "owner/multi-repo@one#v1". Run "npx skills add owner/multi-repo#v1 --list" to see the available names.',
+        data: { failed: [{
+          locator: 'owner/multi-repo#v1', code: 'ERR_SKILLSET_RESOLVE_AMBIGUOUS',
+          data: { source: 'owner/multi-repo', count: 4, candidates: ['one', 'two', 'three', 'four'] },
+        }] },
+      },
+    })
   })
 
   it('add reaches only the no-write probe and creates no skill folder or upstream lock entry', async () => {
@@ -984,16 +1011,38 @@ describe('multi-skill members are rejected before install', () => {
         ? { ok: true as const, data: manifest }
         : { ok: false as const, error: new Error('no sidecar') as never }
 
-    const { code, err } = await cli(cwd, { ...fake, runner: rejectsAsMulti(fake, calls) }, ['add', url, '--yes'], {
+    const { code, out, err } = await cli(cwd, { ...fake, runner: rejectsAsMulti(fake, calls) }, ['add', url, '--yes'], {
       fetcher,
     })
 
     expect(code).toBe(1)
-    expect(err).toContain('matches 2 available skills')
+    expect(err).toContain('matches 4 available skills (one, two, and 2 more)')
     expect(calls).toEqual([['npx', '-y', 'skills@1.7.0', 'add', 'owner/multi-repo', '--list']])
+    expect(out.split('\n').filter((line) => line.startsWith('running:'))).toEqual([`running: ${calls[0]!.join(' ')}`])
     expect(existsSync(join(cwd, 'skills-lock.json'))).toBe(false)
     expect(existsSync(join(cwd, SKILLS_DIR, 'one'))).toBe(false)
     expect(existsSync(join(cwd, SKILLS_DIR, 'two'))).toBe(false)
+  })
+
+  it('add reports the probe and its fix when rechecking published content in staging', async () => {
+    const cwd = project()
+    const fake = fakeSkills(cwd)
+    const locator = 'owner/multi-repo'
+    await cli(cwd, fake, ['init', 'base', locator, '--yes'])
+    const calls: string[][] = []
+    const probe = rejectsAsMulti(fake, calls)
+    const runner: CommandRunner = (command, args, opts) =>
+      opts?.cwd === cwd ? fake.runner(command, args, opts) : probe(command, args, opts)
+    const manifest = join(cwd, 'multi.skill-set.json')
+    writeFileSync(manifest, JSON.stringify({ name: 'multi', version: '1.0.0', skills: [locator] }))
+    const { code, out, err } = await cli(cwd, { ...fake, runner }, ['add', manifest, '--hash', `sha256:${'a'.repeat(64)}`, '--yes'])
+    expect(code).toBe(3)
+    expect(calls).toEqual([['npx', '-y', 'skills@1.7.0', 'add', locator, '--list']])
+    expect(out.split('\n').filter((line) => line.startsWith('verifying published content:'))).toEqual([
+      `verifying published content: ${calls[0]!.join(' ')}`,
+    ])
+    expect(err).toContain('matches 4 available skills (one, two, and 2 more)')
+    expect(err).toContain('Name one skill explicitly, e.g. "owner/multi-repo@one". Run "npx skills add owner/multi-repo --list"')
   })
 })
 

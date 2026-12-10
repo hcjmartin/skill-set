@@ -53,3 +53,17 @@ export class SkillSetError extends Error {
 }
 
 export type Result<T> = { ok: true; data: T } | { ok: false; error: SkillSetError }
+
+/** Preserve discovery details when several resolver results share one command error. */
+export function memberFailure(locator: string, error: SkillSetError) {
+  return {
+    locator,
+    code: error.code,
+    message: error.message,
+    ...(error.code === ErrorCodes.RESOLVE_AMBIGUOUS ? { hint: error.hint, data: error.data } : {}),
+  }
+}
+
+export function memberFailureHint(failed: ReturnType<typeof memberFailure>[], fallback: string): string {
+  return [...new Set(failed.map((failure) => failure.hint ?? fallback))].join('\n')
+}

@@ -5,6 +5,7 @@ import { ErrorCodes, SkillSetError, type Result } from './errors.ts'
 import { specFolderHash } from './hash.ts'
 import { parseSkillsLock } from './lock.ts'
 import { NAME_PATTERN } from './manifest.ts'
+import { findLockKey, installedSkillName, isVersionPin } from './skill-name.ts'
 import { runCommand, type SpawnOptions, type SpawnOutcome } from './spawn.ts'
 import { stripTerminalSequences } from './terminal-text.ts'
 import {
@@ -47,8 +48,14 @@ export interface ParsedLocator {
 
 /**
  * Locator grammar (spec §1 examples): `<source>[@<skill>][#<ref>]`. The trailing #ref splits
- * first; the last @ names the skill only when what follows is a valid skill name, so
- * `git@github.com:owner/repo` and other user-info @s stay part of the source.
+ * first. The last @ then names the skill when what follows is non-empty and has no `/` or `:`,
+ * and a path-like source precedes it, so `git@github.com:owner/repo` and bare `git@host` stay
+ * whole. Upstream accepts any frontmatter name, so the skill is kept byte for byte: no case
+ * folding, no Unicode normalisation (SKI-168). Two exceptions:
+ * - In the `owner/repo@<x>` shorthand without a #ref, a version-like `x` is a ref (upstream
+ *   `isVersionPin`); elsewhere a version-like `x` splits only if it is a spec name, as before.
+ * - An @ inside a URL authority (`https://a@b`) reads as user-info unless `b` is a spec name,
+ *   as before: `https://user@example.com` and well-known `https://domain@skill` look alike.
  */
 export function parseLocator(locator: string): ParsedLocator {
   let rest = locator
@@ -64,10 +71,20 @@ export function parseLocator(locator: string): ParsedLocator {
   if (at > 0) {
     const candidate = rest.slice(at + 1)
     const before = rest.slice(0, at)
-    // A skill split needs a path-like source before the @ — keeps bare `git@host` whole.
-    if (NAME_PATTERN.test(candidate) && /[/:]/.test(before)) {
-      skill = candidate
-      rest = before
+    if (candidate !== '' && !/[/:]/.test(candidate) && /[/:]/.test(before)) {
+      const shorthand = /^[^/]+\/[^/@]+$/.test(before) && !before.includes(':') && !before.startsWith('.')
+      if (isVersionPin(candidate)) {
+        if (shorthand && ref === undefined) {
+          ref = candidate
+          rest = before
+        } else if (shorthand || NAME_PATTERN.test(candidate)) {
+          skill = candidate
+          rest = before
+        }
+      } else if (!/^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/]*$/.test(before) || NAME_PATTERN.test(candidate)) {
+        skill = candidate
+        rest = before
+      }
     }
   }
   return { source: rest, skill, ref }
@@ -218,9 +235,16 @@ function withTelemetryOptOut(args: string[]): SkillsInvocation {
   return { command, args: [...prefix, ...args], env }
 }
 
-/** Members whose locator explicitly names the reserved skill; installers refuse these before any fetch or spawn. */
+/**
+ * Members whose locator explicitly names a skill that would install into the reserved folder
+ * (`Skill-Sets` does too); installers refuse these before any fetch or spawn.
+ */
 export function reservedMembers(skills: readonly string[]): string[] {
-  return skills.filter((locator) => parseLocator(locator).skill === RESERVED_SKILL_NAME)
+  return skills.filter((locator) => namesReservedSkill(parseLocator(locator).skill))
+}
+
+function namesReservedSkill(skill: string | undefined): boolean {
+  return skill !== undefined && installedSkillName(skill) === RESERVED_SKILL_NAME
 }
 
 export function reservedNameError(locators: readonly string[], resolved = false): SkillSetError {
@@ -301,7 +325,13 @@ function dropSkillsLockEntry(cwd: string, skill: string): void {
 }
 
 export interface ResolvedMember {
+  /** The installed folder name under the skills dir (spec §1 skill name; what a set-lock records). */
   skill: string
+  /**
+   * The skill's skills-lock.json key, when it has one: upstream keys git installs by the raw
+   * frontmatter name (`My_Helper`), which `skills update` matches; the folder is `my_helper`.
+   */
+  lockKey?: string
   /** The spec §6 content hash — what a set-lock records. */
   computedHash: string
   sourceType?: string
@@ -312,8 +342,9 @@ export interface ResolvedMember {
 
 /**
  * Finds a member's already-installed skill without spawning anything: a named locator maps
- * directly; an unnamed one must match its source byte-for-byte (and ref when pinned) against
- * exactly one skills-lock.json entry. Used by commands that must never install.
+ * to the folder upstream installs it into and the lock entry that sanitizes to that folder;
+ * an unnamed one must match its source byte-for-byte (and ref when pinned) against exactly one
+ * skills-lock.json entry. Used by commands that must never install.
  */
 export function locateMember(locator: string, opts: { cwd: string }): Result<ResolvedMember> {
   if (locator.trim() === '') {
@@ -325,7 +356,7 @@ export function locateMember(locator: string, opts: { cwd: string }): Result<Res
   const parsed = parseLocator(locator)
   let skillName: string
   if (parsed.skill !== undefined) {
-    skillName = parsed.skill
+    skillName = findLockKey(Object.keys(lock.data), parsed.skill) ?? parsed.skill
   } else {
     // TEMPORARY (SKI-113, until SKI-139): upstream locks a well-known source as its bare domain.
     const wellKnown = wellKnownLockSource(locator)
@@ -351,23 +382,25 @@ export function locateMember(locator: string, opts: { cwd: string }): Result<Res
     skillName = candidates[0]!
   }
 
-  if (skillName === RESERVED_SKILL_NAME) {
+  const installed = installedSkillName(skillName)
+  if (installed === RESERVED_SKILL_NAME) {
     return { ok: false, error: reservedNameError([locator]) }
   }
 
-  const folder = join(opts.cwd, SKILLS_DIR, skillName)
+  const folder = join(opts.cwd, SKILLS_DIR, installed)
   if (!existsSync(folder)) {
     return fail(
       ErrorCodes.MEMBER_NOT_INSTALLED,
-      `Member ${JSON.stringify(locator)} is not installed (no folder at ${SKILLS_DIR}/${skillName})`,
-      { hint: 'Install the set first: "skill-set install <set>".', data: { locator, skillName } },
+      `Member ${JSON.stringify(locator)} is not installed (no folder at ${SKILLS_DIR}/${installed})`,
+      { hint: 'Install the set first: "skill-set install <set>".', data: { locator, skillName: installed } },
     )
   }
   const entry = lock.data[skillName]
   return {
     ok: true,
     data: {
-      skill: skillName,
+      skill: installed,
+      ...(entry === undefined ? {} : { lockKey: skillName }),
       computedHash: specFolderHash(folder),
       ...(entry?.sourceType === undefined ? {} : { sourceType: entry.sourceType }),
       ...(entry?.ref === undefined ? {} : { ref: entry.ref }),
@@ -426,7 +459,7 @@ export async function resolveMember(
   }
 
   const parsed = parseLocator(locator)
-  if (parsed.skill === RESERVED_SKILL_NAME) {
+  if (namesReservedSkill(parsed.skill)) {
     return { ok: false, error: reservedNameError([locator]) }
   }
 
@@ -485,13 +518,15 @@ export async function resolveMember(
 
   // An unnamed locator can only be found out post-spawn; the set files are already restored
   // above, so all that remains is refusing the member and dropping its upstream lock entry.
-  if (skillName === RESERVED_SKILL_NAME) {
-    dropSkillsLockEntry(opts.cwd, skillName)
+  const lockKey = findLockKey(Object.keys(after.data), skillName)
+  const installed = installedSkillName(skillName)
+  if (installed === RESERVED_SKILL_NAME) {
+    dropSkillsLockEntry(opts.cwd, lockKey ?? skillName)
     return { ok: false, error: reservedNameError([locator], true) }
   }
 
-  const entry = after.data[skillName]
-  if (entry === undefined) {
+  const entry = lockKey === undefined ? undefined : after.data[lockKey]
+  if (lockKey === undefined || entry === undefined) {
     return fail(
       ErrorCodes.RESOLVE_NO_LOCK_ENTRY,
       `${JSON.stringify(locator)} did not record skill ${JSON.stringify(skillName)} in ${SKILLS_LOCK_FILE}`,
@@ -499,11 +534,11 @@ export async function resolveMember(
     )
   }
 
-  const folder = join(opts.cwd, SKILLS_DIR, skillName)
+  const folder = join(opts.cwd, SKILLS_DIR, installed)
   if (!existsSync(folder)) {
     return fail(
       ErrorCodes.RESOLVE_FOLDER_MISSING,
-      `Skill ${JSON.stringify(skillName)} is locked but its folder is missing at ${SKILLS_DIR}/${skillName}`,
+      `Skill ${JSON.stringify(skillName)} is locked but its folder is missing at ${SKILLS_DIR}/${installed}`,
       { data: { locator, skillName, folder } },
     )
   }
@@ -514,7 +549,8 @@ export async function resolveMember(
   return {
     ok: true,
     data: {
-      skill: skillName,
+      skill: installed,
+      lockKey,
       computedHash: specFolderHash(folder),
       ...(entry.sourceType === undefined ? {} : { sourceType: entry.sourceType }),
       ...(entry.ref === undefined ? {} : { ref: entry.ref }),
@@ -572,7 +608,8 @@ function pickWellKnownInstall(
 ): Result<string> {
   const candidates = Object.keys(after).filter((k) => after[k]!.sourceType === 'well-known' && after[k]!.source === lockSource)
   if (skill !== undefined) {
-    if (candidates.includes(skill)) return { ok: true, data: skill }
+    const named = findLockKey(candidates, skill)
+    if (named !== undefined) return { ok: true, data: named }
   }
   const changed = candidates.filter((k) => before[k]?.computedHash !== after[k]!.computedHash)
   if (changed.length === 1) return { ok: true, data: changed[0]! }

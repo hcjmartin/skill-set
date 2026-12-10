@@ -35,6 +35,11 @@ interface FakeSkills {
   captureFlags: Array<boolean | undefined>
 }
 
+/** skills@1.7.0 sanitizeName, copied rather than imported: the folder a raw skill name installs into. */
+function upstreamFolder(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9._]+/g, '-').replace(/^[.-]+|[.-]+$/g, '').substring(0, 255) || 'unnamed-skill'
+}
+
 function fakeSkills(cwd: string, fixture: { security?: Record<string, unknown> } = {}): FakeSkills {
   const calls: string[][] = []
   const captureFlags: Array<boolean | undefined> = []
@@ -61,7 +66,8 @@ function fakeSkills(cwd: string, fixture: { security?: Record<string, unknown> }
       const ref = hashAt > 0 ? sourceArg.slice(hashAt + 1) : undefined
       const skillFlag = args.indexOf('--skill')
       const skill = skillFlag === -1 ? source.split('/').pop()! : args[skillFlag + 1]!
-      const folder = join(runCwd, SKILLS_DIR, skill)
+      // Like upstream: the lock is keyed by the raw name, the folder is its sanitized form.
+      const folder = join(runCwd, SKILLS_DIR, upstreamFolder(skill))
       // Like the real upstream: the skill folder is owned wholesale and overwritten on install.
       rmSync(folder, { recursive: true, force: true })
       mkdirSync(folder, { recursive: true })
@@ -85,16 +91,20 @@ function fakeSkills(cwd: string, fixture: { security?: Record<string, unknown> }
       }
     }
     if (verb === 'update') {
+      // Upstream update matches lock keys case-insensitively and nothing else.
+      const keys = Object.keys(readRunLock().skills)
       for (const skill of args.slice(3).filter((a) => !a.startsWith('-'))) {
-        appendFileSync(join(runCwd, SKILLS_DIR, skill, 'SKILL.md'), '\nUpdated content.\n')
+        const key = keys.find((k) => k.toLowerCase() === skill.toLowerCase())
+        if (key !== undefined) appendFileSync(join(runCwd, SKILLS_DIR, upstreamFolder(key), 'SKILL.md'), '\nUpdated content.\n')
       }
       return ok
     }
     if (verb === 'remove') {
+      // Upstream remove matches folders and lock keys by their sanitized form.
       const lock = readRunLock()
       for (const skill of args.slice(3).filter((a) => !a.startsWith('-'))) {
-        rmSync(join(runCwd, SKILLS_DIR, skill), { recursive: true, force: true })
-        delete lock.skills[skill]
+        rmSync(join(runCwd, SKILLS_DIR, upstreamFolder(skill)), { recursive: true, force: true })
+        for (const key of Object.keys(lock.skills)) if (upstreamFolder(key) === upstreamFolder(skill)) delete lock.skills[key]
       }
       writeRunLock(lock)
       return ok
@@ -272,6 +282,65 @@ describe('authoring round-trip: init → install → lock → build → verify �
     expect(otherFake.calls[0]).toEqual([
       'npx', '-y', 'skills@1.7.0', 'add', 'hcjmartin/y-repo', '--skill', 'y', '--yes', '--json', '--json', '--help',
     ])
+  })
+})
+
+describe('a member skill named outside the spec pattern (SKI-168)', () => {
+  const cwd = project()
+  const fake = fakeSkills(cwd)
+  const setDir = join(cwd, SETS_DIR, 'helpers')
+
+  it('install passes the exact name to upstream and installs into the sanitized folder', async () => {
+    expect((await cli(cwd, fake, ['init', 'helpers', 'hcjmartin/helper-repo@My_Helper', 'hcjmartin/alpha-repo@alpha'])).code).toBe(0)
+    const { code, out } = await cli(cwd, fake, ['install', 'helpers'])
+    expect(code).toBe(0)
+    expect(out).toContain('2 installed, 0 skipped, 0 failed')
+    expect(out).toContain('hcjmartin/helper-repo@My_Helper (source hcjmartin/helper-repo)')
+    expect(fake.calls[0]).toEqual(['npx', '-y', 'skills@1.7.0', 'add', 'hcjmartin/helper-repo', '--skill', 'My_Helper', '--yes', '--json'])
+    expect(existsSync(join(cwd, SKILLS_DIR, 'my_helper', 'SKILL.md'))).toBe(true)
+    const upstreamLock = JSON.parse(readFileSync(join(cwd, 'skills-lock.json'), 'utf8')) as { skills: Record<string, unknown> }
+    expect(Object.keys(upstreamLock.skills).sort()).toEqual(['My_Helper', 'alpha'])
+  })
+
+  it('lock records the installed folder name, and verify passes', async () => {
+    expect((await cli(cwd, fake, ['lock', 'helpers'])).code).toBe(0)
+    const lock = parseSetLock(readFileSync(join(setDir, 'helpers.skill-set.lock.json'), 'utf8'))
+    expect(lock.ok, lock.ok ? '' : lock.error.message).toBe(true)
+    if (lock.ok) expect(lock.data.skills['hcjmartin/helper-repo@My_Helper']?.skill).toBe('my_helper')
+    const spawnsBefore = fake.calls.length
+    expect((await cli(cwd, fake, ['verify', 'helpers', '--frozen'])).code).toBe(0)
+    expect(fake.calls.length).toBe(spawnsBefore)
+  })
+
+  it('a second install skips the lock-satisfied member', async () => {
+    const spawnsBefore = fake.calls.length
+    const { code, out } = await cli(cwd, fake, ['install', 'helpers'])
+    expect(code).toBe(0)
+    expect(out).toContain('0 installed, 2 skipped, 0 failed')
+    expect(fake.calls.length).toBe(spawnsBefore)
+  })
+
+  it('verify reports drift in the sanitized folder', async () => {
+    appendFileSync(join(cwd, SKILLS_DIR, 'my_helper', 'SKILL.md'), 'tampered\n')
+    const { code, err } = await cli(cwd, fake, ['verify', 'helpers'])
+    expect(code).toBe(3)
+    expect(err).toContain('hcjmartin/helper-repo@My_Helper (skill my_helper): content drifted')
+  })
+
+  it('update passes the upstream lock key and re-locks', async () => {
+    const { code } = await cli(cwd, fake, ['update', 'helpers', '--yes'])
+    expect(code).toBe(0)
+    expect(fake.calls.at(-1)).toEqual(['npx', '-y', 'skills@1.7.0', 'update', 'My_Helper', 'alpha', '-p', '--yes'])
+    expect((await cli(cwd, fake, ['verify', 'helpers', '--frozen'])).code).toBe(0)
+  })
+
+  it('remove keeps a skill another set names with different case, and removes the rest', async () => {
+    expect((await cli(cwd, fake, ['init', 'other', 'hcjmartin/helper-repo@my_helper'])).code).toBe(0)
+    const { code, out } = await cli(cwd, fake, ['remove', 'helpers', '--yes'])
+    expect(code).toBe(0)
+    expect(out).toContain('kept my_helper: shared with another set')
+    expect(existsSync(join(cwd, SKILLS_DIR, 'my_helper'))).toBe(true)
+    expect(existsSync(join(cwd, SKILLS_DIR, 'alpha'))).toBe(false)
   })
 })
 

@@ -1,5 +1,17 @@
 # @skill-set/cli
 
+## 0.11.2
+
+### Patch Changes
+
+- 4a82f9e: Set members can now use any skill name the `skills` CLI accepts, such as `owner/repo@My_Helper` or `owner/repo@dotted.name`. Install, lock, verify, update and remove find these skills in the folder where `skills` installs them. A version or full commit SHA after `@`, such as `owner/repo@v2.0.1`, is now read as a git ref, as newer `skills` releases do. Locks that were valid before stay valid.
+- d586e68: When a set member matches more than one skill, the error now names some of the matching skills, shows how to pick one in the manifest, and gives the command that lists them all. `--json` errors include the matching names too. Install, add and share now show the `skills` command they actually run.
+- b24c5e1: The install security summary now removes terminal escape sequences and control characters from skill names, provider names, and security labels. The CLI also removes these sequences from captured `skills` output.
+
+  Security label checks are now stricter. A label passes only when the whole label matches a safe or zero-findings value, such as `safe`, `passed`, `none`, or `no issues found`. Partial matches no longer pass. Labels that report a problem or negate a safe value (`not safe`) count as issues. Uncertain labels (`safe?`), labels longer than 512 characters, and all other labels count as warnings.
+
+  `--json` output keeps the raw upstream `security` object unchanged.
+
 ## 0.11.1
 
 ### Patch Changes

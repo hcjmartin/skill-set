@@ -11,9 +11,8 @@ import { run } from '../src/run.ts'
 import { installedSkillName } from '../src/skill-name.ts'
 import type { Writer } from '../src/ui.ts'
 
-// SKI-237: project locks in every version skill-set meets. The fake below models the lock
-// behaviour of the pinned skills@1.11.0 (read v1 and v2, always write v2, refuse anything newer
-// unless --no-lockfile) and of skills@1.7.0, which older skill-set releases ran (v1 only).
+// The fake below models the lock behaviour of the pinned skills@1.11.0 (read v1 and v2, always
+// write v2, refuse anything newer unless --no-lockfile) and of skills@1.7.0 (v1 only).
 
 type Entry = Record<string, unknown>
 interface Lock {

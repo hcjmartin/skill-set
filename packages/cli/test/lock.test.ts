@@ -128,10 +128,12 @@ describe('parseSkillsLock — upstream adapter', () => {
     futureTopLevel: true,
   }
 
-  it('reads a v1 lock, tolerating unknown fields', () => {
-    const result = parseSkillsLock(JSON.stringify(upstream))
+  it.each([1, 2])('reads version %i without losing entries, tolerating unknown fields', (version) => {
+    const result = parseSkillsLock(JSON.stringify({ ...upstream, version }))
     expect(result.ok, result.ok ? '' : result.error.message).toBe(true)
     if (result.ok) {
+      expect(result.data.version).toBe(version)
+      expect(Object.keys(result.data.skills)).toEqual(['find-skills'])
       expect(result.data.skills['find-skills']!.computedHash).toMatch(/^781bd6d3/)
     }
   })

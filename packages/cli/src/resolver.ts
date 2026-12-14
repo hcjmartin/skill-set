@@ -404,7 +404,7 @@ export async function runUpstream(
 ): Promise<Result<SpawnOutcome>> {
   const target = skillsUpstream.check()
   if (!target.ok) return target
-  const guard = guardSkillsLock(opts.cwd, (key) => join(opts.cwd, SKILLS_DIR, installedSkillName(key)))
+  const guard = guardSkillsLock(opts.cwd)
   let own = invocation.args
   if (guard.newer !== undefined) {
     // The pinned upstream refuses a lock version it does not know. Add can skip the lock; update and remove cannot.
@@ -417,7 +417,11 @@ export async function runUpstream(
   try {
     return await (opts.runner ?? runCommand)(invocation.command, args, { cwd: opts.cwd, env: invocation.env, capture: opts.capture })
   } finally {
-    guard.restore()
+    try {
+      guard.restore()
+    } catch {
+      // A failed newer-lock restore must not hide the upstream result or original error.
+    }
   }
 }
 

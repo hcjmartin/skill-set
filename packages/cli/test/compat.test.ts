@@ -2,10 +2,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
-import { compatFolderHash } from '../src/hash.ts'
 import { parseSkillsLock } from '../src/lock.ts'
 import { buildRemoveInvocation, resolveMember, runUpstream, SKILLS_DIR, skillsUpstream, type SkillsInvocation } from '../src/resolver.ts'
 import { runCommand } from '../src/spawn.ts'
+import { run } from '../src/run.ts'
+import { setPaths } from '../src/project.ts'
 
 // The drift guard: spawns the real pinned `npx skills`, so gated out of the hermetic suite.
 // Uses local sources: no GitHub access, and a disk install's v1 hash is reproducible locally.
@@ -97,7 +98,7 @@ describe.runIf(RUN)('upstream compatibility (RUN_COMPAT=1)', () => {
   )
 
   it(
-    'a version 1 lock stays version 1 through install and remove, and no entry is lost',
+    'a version 1 lock migrates to version 2 through install and remove, and no entry is lost',
     async () => {
       const { cwd, source } = fixture('probe-skill')
       // What skills@1.7.0 recorded for a GitHub blob install: a hash no local bytes reproduce.
@@ -109,18 +110,49 @@ describe.runIf(RUN)('upstream compatibility (RUN_COMPAT=1)', () => {
       const result = await resolveMember(source('probe-skill'), { cwd })
       expect(result.ok, result.ok ? '' : result.error.message).toBe(true)
       let lock = readLock(cwd)
-      expect(lock.version).toBe(1)
-      expect(lock.skills['keep-me']).toEqual(keepMe)
-      // Recorded the v1 way: the v1 folder hash, which skills 1.8+ re-verifies when it migrates.
-      expect(lock.skills['probe-skill']!.computedHash).toBe(compatFolderHash(join(cwd, SKILLS_DIR, 'probe-skill')))
-      expect(lock.skills['probe-skill']).not.toHaveProperty('commit')
+      expect(lock.version).toBe(2)
+      expect(lock.skills['keep-me']).toEqual({ ...keepMe, computedHash: '' })
+      expect(Object.keys(lock.skills).sort()).toEqual(['keep-me', 'probe-skill'])
+      expect(lock.skills['probe-skill']!.computedHash).toMatch(/^[a-f0-9]{64}$/)
 
       const removed = await runUpstream(buildRemoveInvocation(['probe-skill']), { cwd, capture: true })
       expect(removed.ok && removed.data.exitCode, removed.ok ? removed.data.stderr : removed.error.message).toBe(0)
       lock = readLock(cwd)
-      expect(lock.version).toBe(1)
-      expect(lock.skills).toEqual({ 'keep-me': keepMe })
+      expect(lock.version).toBe(2)
+      expect(lock.skills).toEqual({ 'keep-me': { ...keepMe, computedHash: '' } })
       expect(existsSync(join(cwd, SKILLS_DIR, 'probe-skill'))).toBe(false)
+    },
+    TIMEOUT,
+  )
+
+  it(
+    'set-lock hashes from a real skills@1.7.0 install remain valid after upstream migration',
+    async () => {
+      const { cwd, source } = fixture('legacy-skill', 'new-skill')
+      const seeded = await runCommand('npx', ['-y', 'skills@1.7.0', 'add', source('legacy-skill'), '--yes'], {
+        cwd, env: { DISABLE_TELEMETRY: '1' }, capture: true,
+      })
+      expect(seeded.ok && seeded.data.exitCode, seeded.ok ? seeded.data.stderr : seeded.error.message).toBe(0)
+      expect(readLock(cwd).version).toBe(1)
+      const execute = async (...args: string[]): Promise<void> => {
+        let output = ''
+        const writer = { write: (text: string) => { output += text } }
+        expect(await run(args, { cwd, interactive: false, ci: false, stdout: writer, stderr: writer }), output).toBe(0)
+      }
+      await execute('init', 'legacy', `${source('legacy-skill')}@legacy-skill`)
+      await execute('lock', 'legacy')
+      await execute('verify', 'legacy', '--frozen')
+      const recorded = readFileSync(setPaths(cwd, 'legacy').lock, 'utf8')
+
+      const migrated = await resolveMember(source('new-skill'), { cwd })
+      expect(migrated.ok, migrated.ok ? '' : migrated.error.message).toBe(true)
+      expect(readLock(cwd).version).toBe(2)
+      expect(Object.keys(readLock(cwd).skills).sort()).toEqual(['legacy-skill', 'new-skill'])
+      await execute('verify', 'legacy', '--frozen')
+      await execute('lock', 'legacy')
+      expect(readFileSync(setPaths(cwd, 'legacy').lock, 'utf8')).toBe(recorded)
+      await execute('install', 'legacy')
+      await execute('verify', 'legacy', '--frozen')
     },
     TIMEOUT,
   )

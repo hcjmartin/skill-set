@@ -4,18 +4,15 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
-  compatFolderHash as coreCompatFolderHash,
   setHash as coreSetHash,
   specFolderHash as coreSpecFolderHash,
 } from '@skill-set/core'
-import { compatFolderHash, setHash, specFolderHash } from '../src/hash.ts'
+import { setHash, specFolderHash } from '../src/hash.ts'
 
 // Expected digests computed independently with `printf | shasum -a 256`, not with this code.
 const EMPTY = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
 const BASIC_SPEC = '838c47b6f4afe59206c87063181e49cf43f8f3a7d89f276dd208e5074bba8c22'
-const BASIC_COMPAT = '32e73fd019f14b155a134f4d484c9e567c431712d800d7465c0f9047a91ebacc'
 const CASE_SPEC = '51a197dc7e4e1b029ce47153ab466c36998f5807cc79473406c1a337ab8ee52d'
-const CASE_COMPAT = 'cf0a7152a5896cae10d7d09a4fcbd58e06ffed775d0a4e2179edf3bf37048b90'
 const SET_HASH = 'eec2eccf9a66a06dda6bd61db3414acca5d66d8edb0de8fe1dc63d2ff808f521'
 
 const dirs: string[] = []
@@ -171,20 +168,6 @@ describe('specFolderHash', () => {
   })
 })
 
-describe('compatFolderHash', () => {
-  it('matches the independent vector (localeCompare order, no framing)', () => {
-    const dir = tmpFolder({ 'a.txt': 'alpha\n', 'b.txt': 'beta\n', 'sub/c.txt': 'gamma\n' })
-    expect(compatFolderHash(dir)).toBe(BASIC_COMPAT)
-  })
-
-  it('orders by locale, diverging from the spec hash order', () => {
-    const dir = tmpFolder({ 'a.txt': 'small\n', 'B.txt': 'big\n' })
-    // Guard the environment assumption the vector was computed under.
-    expect(['B.txt', 'a.txt'].sort((a, b) => a.localeCompare(b))).toEqual(['a.txt', 'B.txt'])
-    expect(compatFolderHash(dir)).toBe(CASE_COMPAT)
-  })
-})
-
 describe('setHash', () => {
   it('matches the independent vector, sorting locators by UTF-8 bytes', () => {
     expect(
@@ -221,7 +204,7 @@ describe('setHash', () => {
 })
 
 describe('cross-check against @skill-set/core', () => {
-  it('agrees byte-for-byte with core across all three recipes', async () => {
+  it('agrees byte-for-byte with core across both spec recipes', async () => {
     // The CLI is core's framing plus a filesystem adapter and a sync digest — the
     // outputs must be indistinguishable from core's async WebCrypto path.
     const files: Record<string, string | Uint8Array> = {
@@ -237,7 +220,6 @@ describe('cross-check against @skill-set/core', () => {
       bytes: typeof content === 'string' ? encoder.encode(content) : content,
     }))
     expect(specFolderHash(dir)).toBe(await coreSpecFolderHash(asSkillFiles))
-    expect(compatFolderHash(dir)).toBe(await coreCompatFolderHash(asSkillFiles))
     const members = { beta: 'b'.repeat(64), alpha: 'a'.repeat(64) }
     expect(setHash(members)).toBe(await coreSetHash(members))
   })

@@ -1,9 +1,18 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import { parseSkillsLock } from '../src/lock.ts'
-import { buildRemoveInvocation, resolveMember, runUpstream, SKILLS_DIR, skillsUpstream, type SkillsInvocation } from '../src/resolver.ts'
+import { ErrorCodes } from '../src/errors.ts'
+import {
+  buildRemoveInvocation,
+  buildUpdateInvocation,
+  resolveMember,
+  runUpstream,
+  SKILLS_DIR,
+  skillsUpstream,
+  type SkillsInvocation,
+} from '../src/resolver.ts'
 import { runCommand } from '../src/spawn.ts'
 import { run } from '../src/run.ts'
 import { setPaths } from '../src/project.ts'
@@ -188,6 +197,84 @@ describe.runIf(RUN)('upstream compatibility (RUN_COMPAT=1)', () => {
       if (!run.ok) return
       expect(run.data.exitCode).toBe(1)
       expect(run.data.stderr).toContain('--json is not yet supported for well-known skill sources')
+    },
+    TIMEOUT,
+  )
+})
+
+/**
+ * Runs `body` as a user whose HOME holds the given skills config. The npm cache stays the real one,
+ * so npx does not fetch the pinned CLI again.
+ */
+async function withUserConfig(yaml: string, body: (home: string, configPath: string) => Promise<void>): Promise<void> {
+  const home = mkdtempSync(join(tmpdir(), 'skill-set-compat-home-'))
+  dirs.push(home)
+  const configPath = join(home, '.config', 'skills', 'config.yaml')
+  mkdirSync(join(home, '.config', 'skills'), { recursive: true })
+  writeFileSync(configPath, yaml)
+  const keys = ['HOME', 'XDG_CONFIG_HOME', 'SKILLS_NO_CONFIG', 'SKILLS_CONFIG', 'npm_config_cache'] as const
+  const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]))
+  process.env.npm_config_cache ??= join(homedir(), '.npm')
+  process.env.HOME = home
+  delete process.env.XDG_CONFIG_HOME
+  delete process.env.SKILLS_NO_CONFIG
+  delete process.env.SKILLS_CONFIG
+  try {
+    await body(home, configPath)
+  } finally {
+    for (const k of keys) {
+      if (saved[k] === undefined) delete process.env[k]
+      else process.env[k] = saved[k]
+    }
+  }
+}
+
+describe.runIf(RUN)("upstream compatibility with the user's skills config (RUN_COMPAT=1)", () => {
+  it(
+    'scope: global: add, update and remove stay in the project and the project lock records the skill',
+    async () => {
+      await withUserConfig('scope: global\n', async (home, configPath) => {
+        const before = readFileSync(configPath)
+        const { cwd, source } = fixture('probe-skill')
+
+        const result = await resolveMember(source('probe-skill'), { cwd })
+        expect(result.ok, result.ok ? '' : result.error.message).toBe(true)
+        expect(readLock(cwd).skills['probe-skill']).toBeDefined()
+        expect(existsSync(join(cwd, SKILLS_DIR, 'probe-skill', 'SKILL.md'))).toBe(true)
+
+        const updated = await runUpstream(buildUpdateInvocation(['probe-skill']), { cwd, capture: true })
+        expect(updated.ok && updated.data.exitCode, updated.ok ? updated.data.stderr : updated.error.message).toBe(0)
+        expect(readLock(cwd).skills['probe-skill']).toBeDefined()
+
+        const removed = await runUpstream(buildRemoveInvocation(['probe-skill']), { cwd, capture: true })
+        expect(removed.ok && removed.data.exitCode, removed.ok ? removed.data.stderr : removed.error.message).toBe(0)
+        expect(readLock(cwd).skills['probe-skill']).toBeUndefined()
+        expect(existsSync(join(cwd, SKILLS_DIR, 'probe-skill'))).toBe(false)
+
+        expect(existsSync(join(home, '.agents', 'skills'))).toBe(false)
+        expect(readFileSync(configPath)).toEqual(before)
+      })
+    },
+    TIMEOUT,
+  )
+
+  it(
+    'lockfile: false: the install is refused with a clear message and nothing is installed',
+    async () => {
+      await withUserConfig('lockfile: false\n', async (home, configPath) => {
+        const before = readFileSync(configPath)
+        const { cwd, source } = fixture('probe-skill')
+
+        const result = await resolveMember(source('probe-skill'), { cwd })
+        expect(result.ok).toBe(false)
+        if (result.ok) return
+        expect(result.error.code).toBe(ErrorCodes.LOCKFILE_OFF)
+        expect(result.error.message).toContain('turns the lockfile off')
+        expect(existsSync(join(cwd, SKILLS_DIR))).toBe(false)
+        expect(existsSync(join(cwd, 'skills-lock.json'))).toBe(false)
+        expect(existsSync(join(home, '.agents'))).toBe(false)
+        expect(readFileSync(configPath)).toEqual(before)
+      })
     },
     TIMEOUT,
   )

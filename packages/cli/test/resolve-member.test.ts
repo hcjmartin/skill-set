@@ -247,7 +247,7 @@ describe('resolveMember: bare-domain well-known members (SKI-113 workaround)', (
     const result = await resolveMember('https://proseify.xyz@anti-prose-slop', { cwd, runner, onUpstreamOutput: (o) => output.push(o) })
     expect(result.ok, result.ok ? '' : result.error.message).toBe(true)
     if (!result.ok) return
-    expect(calls).toEqual([['-y', expect.stringMatching(/^skills@/), 'add', 'https://proseify.xyz', '--skill', 'anti-prose-slop', '--yes']])
+    expect(calls).toEqual([['-y', expect.stringMatching(/^skills@/), 'add', 'https://proseify.xyz', '--skill', 'anti-prose-slop', '--yes', '-p']])
     expect(result.data).toEqual({
       skill: 'anti-prose-slop',
       lockKey: 'anti-prose-slop',
@@ -266,7 +266,7 @@ describe('resolveMember: bare-domain well-known members (SKI-113 workaround)', (
     if (result.ok) expect(result.data.skill).toBe('anti-prose-slop')
     expect(calls.map((a) => a.slice(2))).toEqual([
       ['add', 'https://www.proseify.xyz', '--list'],
-      ['add', 'https://www.proseify.xyz', '--yes'],
+      ['add', 'https://www.proseify.xyz', '--yes', '-p'],
     ])
   })
 
@@ -423,7 +423,7 @@ describe('non-spec skill names (SKI-168)', () => {
     expect(result.ok, result.ok ? '' : result.error.message).toBe(true)
     if (!result.ok) return
     expect(calls).toHaveLength(1)
-    expect(calls[0]!.slice(calls[0]!.indexOf('add'))).toEqual(['add', 'owner/repo', '--skill', 'My_Helper', '--yes', '--json'])
+    expect(calls[0]!.slice(calls[0]!.indexOf('add'))).toEqual(['add', 'owner/repo', '--skill', 'My_Helper', '--yes', '--json', '-p'])
     expect(result.data).toMatchObject({ skill: 'my_helper', lockKey: 'My_Helper' })
     expect(result.data.computedHash).toBe(specFolderHash(join(cwd, SKILLS_DIR, 'my_helper')))
   })

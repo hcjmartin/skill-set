@@ -6,7 +6,8 @@ export default defineConfig({
   test: {
     setupFiles: ['./test/setup.ts'],
     // Keeps the suite off the developer's real trust store; trust tests point this at their own temp dirs.
-    env: { SKILL_SET_CONFIG_DIR: join(tmpdir(), 'skill-set-test-no-config') },
+    // SKILLS_NO_CONFIG keeps it off the developer's own skills CLI config too.
+    env: { SKILL_SET_CONFIG_DIR: join(tmpdir(), 'skill-set-test-no-config'), SKILLS_NO_CONFIG: '1' },
     coverage: {
       provider: 'v8',
       // Percent floors set just below the current baseline so ordinary churn passes but a

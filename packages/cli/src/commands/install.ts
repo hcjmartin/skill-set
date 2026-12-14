@@ -6,6 +6,7 @@ import type { Manifest } from '../manifest.ts'
 import { loadAllManifests, loadLockIfPresent, loadManifest } from '../project.ts'
 import {
   buildAddInvocation,
+  checkLockfileOn,
   parseLocator,
   reservedMembers,
   reservedNameError,
@@ -98,6 +99,11 @@ export async function installSet(ctx: CommandContext, name: string): Promise<Com
     }
     ctx.ui.out(`${ctx.ui.style('green', '✓')} dry run — no files changed, no skills installed`)
     return { ok: true, data: { name, dryRun: true, wouldInstall: pending.map((p) => p.locator), skipped } }
+  }
+
+  if (pending.length > 0) {
+    const lockfileOn = await checkLockfileOn(ctx.cwd, ctx.runner)
+    if (!lockfileOn.ok) return lockfileOn
   }
 
   const installed: Array<{

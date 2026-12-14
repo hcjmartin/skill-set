@@ -89,18 +89,23 @@ export async function cmdRemove(args: string[], ctx: CommandContext): Promise<Co
     // Cleanup runs first so a failed or partially completed upstream removal cannot also erase the
     // set definition needed to understand and retry the operation.
     const invocation = buildRemoveInvocation(removable)
-    ctx.ui.out(ctx.ui.style('dim', `running: ${formatInvocation(invocation, ctx.passthrough)}`))
     // Set definitions live inside the skills dir; every upstream spawn is bracketed so they survive.
     const guard = snapshotSetsDir(ctx.cwd)
-    const run = await runUpstream(invocation, { cwd: ctx.cwd, runner: ctx.runner, extraArgs: ctx.passthrough, capture: ctx.ui.json })
+    const run = await runUpstream(invocation, {
+      cwd: ctx.cwd,
+      runner: ctx.runner,
+      extraArgs: ctx.passthrough,
+      capture: ctx.ui.json,
+      onInvocation: (spawned) => ctx.ui.out(ctx.ui.style('dim', `running: ${formatInvocation(spawned)}`)),
+    })
     if (restoreSetsDir(ctx.cwd, guard)) ctx.ui.out(ctx.ui.style('yellow', SETS_DIR_RESTORED_NOTICE))
     if (!run.ok) {
       failAll(run.error.code, run.error.message)
-      if (run.error.code === ErrorCodes.LOCK_VERSION) {
+      if (run.error.code === ErrorCodes.LOCK_VERSION || run.error.code === ErrorCodes.LOCKFILE_OFF) {
         // Refused before any spawn: nothing was removed.
         return {
           ok: false,
-          error: new SkillSetError(run.error.code, `${run.error.message}. The set ${JSON.stringify(name)} was not removed.`, {
+          error: new SkillSetError(run.error.code, `${run.error.message.replace(/\.$/, '')}. The set ${JSON.stringify(name)} was not removed.`, {
             hint: run.error.hint,
             data: { name, attemptedSkills: removable, setRemoved: false },
             cause: run.error,

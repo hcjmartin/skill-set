@@ -4,7 +4,7 @@ import { ErrorCodes, SkillSetError, type Result } from '../errors.ts'
 import { createSetLock, LOCK_SUFFIX, parseSetLock, serializeSetLock, type SetLock } from '../lock.ts'
 import { MANIFEST_SUFFIX, NAME_PATTERN, parseManifest, type Manifest } from '../manifest.ts'
 import { loadLockIfPresent, SETS_DIR, setPaths, writeIndex, writeSetPage } from '../project.ts'
-import { parseLocator, reservedMembers, reservedNameError, SKILLS_DIR, skillsUpstream } from '../resolver.ts'
+import { checkLockfileOn, parseLocator, reservedMembers, reservedNameError, SKILLS_DIR, skillsUpstream } from '../resolver.ts'
 import { isWritableSkillsLock } from '../skills-lock.ts'
 import { localContentMismatches, removeStagingProject, reportLocalDrift, stageManifestMembers } from '../staging.ts'
 import { CONFIG_DIR_ENV, emptyTrustStore, findTrustedSource, isGithubHost, isTrustedSource, loadTrustStore, sourceScope, trustStorePath, urlOwner, type TrustStore } from '../trust.ts'
@@ -325,6 +325,10 @@ export async function cmdAdd(args: string[], ctx: CommandContext): Promise<Comma
     }
     ctx.ui.out(ctx.ui.style('dim', 'author lock matches the pinned sha256 hash'))
   }
+
+  // Before anything is written, so a refusal leaves no set without its skills.
+  const lockfileOn = await checkLockfileOn(ctx.cwd, ctx.runner)
+  if (!lockfileOn.ok) return lockfileOn
 
   const confirmed = await ctx.ui.confirm(`Add ${JSON.stringify(name)} and install skills?`)
   if (!confirmed.ok) return confirmed

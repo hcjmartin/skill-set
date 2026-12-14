@@ -49,6 +49,9 @@ export async function stageManifestMembers(
           ...(sourceType === undefined ? {} : { sourceType }),
           ...(ref === undefined ? {} : { ref }),
         }
+      } else if (resolved.error.code === ErrorCodes.LOCKFILE_OFF) {
+        removeStagingProject(opts.cwd, staging.data)
+        return resolved
       } else failed.push(memberFailure(locator, resolved.error))
     }
     if (failed.length > 0) {

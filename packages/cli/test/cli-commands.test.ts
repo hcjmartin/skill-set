@@ -188,9 +188,9 @@ describe('authoring round-trip: init → install → lock → build → verify �
     expect(existsSync(join(cwd, SKILLS_DIR, 'alpha'))).toBe(true)
     expect(existsSync(join(cwd, SKILLS_DIR, 'beta-repo'))).toBe(true)
     // Named member forwards --skill; both spawns are the pinned invocation.
-    expect(fake.calls[0]).toEqual(['npx', '-y', 'skills@1.11.0', 'add', 'hcjmartin/alpha-repo', '--skill', 'alpha', '--yes', '--json'])
+    expect(fake.calls[0]).toEqual(['npx', '-y', 'skills@1.11.0', 'add', 'hcjmartin/alpha-repo', '--skill', 'alpha', '--yes', '--json', '-p'])
     expect(fake.calls[1]).toEqual(['npx', '-y', 'skills@1.11.0', 'add', 'hcjmartin/beta-repo', '--list'])
-    expect(fake.calls[2]).toEqual(['npx', '-y', 'skills@1.11.0', 'add', 'hcjmartin/beta-repo', '--yes', '--json'])
+    expect(fake.calls[2]).toEqual(['npx', '-y', 'skills@1.11.0', 'add', 'hcjmartin/beta-repo', '--yes', '--json', '-p'])
     expect(out.split('\n').filter((line) => line.startsWith('running:'))).toEqual(fake.calls.map((call) => `running: ${call.join(' ')}`))
   })
 
@@ -266,7 +266,7 @@ describe('authoring round-trip: init → install → lock → build → verify �
     const otherFake = fakeSkills(other)
     await cli(other, otherFake, ['init', 'p', 'hcjmartin/x-repo@x'])
     await cli(other, otherFake, ['install', 'p', '--', '--verbose'])
-    expect(otherFake.calls[0]).toEqual(['npx', '-y', 'skills@1.11.0', 'add', 'hcjmartin/x-repo', '--skill', 'x', '--yes', '--json', '--verbose'])
+    expect(otherFake.calls[0]).toEqual(['npx', '-y', 'skills@1.11.0', 'add', 'hcjmartin/x-repo', '--skill', 'x', '--yes', '--json', '-p', '--verbose'])
   })
 
   it('our own flags after -- forward to upstream instead of switching our modes', async () => {
@@ -280,7 +280,7 @@ describe('authoring round-trip: init → install → lock → build → verify �
     expect(out).not.toContain('Usage: skill-set')
     expect(out.trimStart().startsWith('{')).toBe(false)
     expect(otherFake.calls[0]).toEqual([
-      'npx', '-y', 'skills@1.11.0', 'add', 'hcjmartin/y-repo', '--skill', 'y', '--yes', '--json', '--json', '--help',
+      'npx', '-y', 'skills@1.11.0', 'add', 'hcjmartin/y-repo', '--skill', 'y', '--yes', '--json', '-p', '--json', '--help',
     ])
   })
 })
@@ -296,7 +296,7 @@ describe('a member skill named outside the spec pattern (SKI-168)', () => {
     expect(code).toBe(0)
     expect(out).toContain('2 installed, 0 skipped, 0 failed')
     expect(out).toContain('hcjmartin/helper-repo@My_Helper (source hcjmartin/helper-repo)')
-    expect(fake.calls[0]).toEqual(['npx', '-y', 'skills@1.11.0', 'add', 'hcjmartin/helper-repo', '--skill', 'My_Helper', '--yes', '--json'])
+    expect(fake.calls[0]).toEqual(['npx', '-y', 'skills@1.11.0', 'add', 'hcjmartin/helper-repo', '--skill', 'My_Helper', '--yes', '--json', '-p'])
     expect(existsSync(join(cwd, SKILLS_DIR, 'my_helper', 'SKILL.md'))).toBe(true)
     const upstreamLock = JSON.parse(readFileSync(join(cwd, 'skills-lock.json'), 'utf8')) as { skills: Record<string, unknown> }
     expect(Object.keys(upstreamLock.skills).sort()).toEqual(['My_Helper', 'alpha'])
@@ -474,7 +474,7 @@ describe('remove', () => {
     expect(removed.out).toContain('kept alpha: shared with another set')
     // --yes answered the second prompt too: only the unshared skill went to the upstream remove.
     const removeCall = fake.calls.slice(spawnsBefore).find((c) => c[3] === 'remove')
-    expect(removeCall).toEqual(['npx', '-y', 'skills@1.11.0', 'remove', 'beta', '--yes'])
+    expect(removeCall).toEqual(['npx', '-y', 'skills@1.11.0', 'remove', 'beta', '-p', '--yes'])
     const index = JSON.parse(readFileSync(join(cwd, SETS_DIR, INDEX_FILENAME), 'utf8')) as { sets: Record<string, unknown> }
     expect(Object.keys(index.sets)).toEqual(['two'])
   })
@@ -499,7 +499,7 @@ describe('remove', () => {
     expect(out).toContain(`Skill-set "kit" (from ${url}) was successfully removed`)
     expect(existsSync(join(cwd, SKILLS_DIR, 'gamma'))).toBe(false)
     const removeCall = fake.calls.slice(spawnsBefore).find((c) => c[3] === 'remove')
-    expect(removeCall).toEqual(['npx', '-y', 'skills@1.11.0', 'remove', 'gamma', '--yes'])
+    expect(removeCall).toEqual(['npx', '-y', 'skills@1.11.0', 'remove', 'gamma', '-p', '--yes'])
   })
 
   it('scripted yes/no removes the set but leaves its skills untouched', async () => {

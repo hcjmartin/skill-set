@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { buildConfig } from '../src/config.ts'
 import {
   buildAddInvocation,
+  buildRemoveInvocation,
   buildListInvocation,
   parseLocator,
   reservedMembers,
@@ -28,62 +29,62 @@ const TABLE: Array<{
     locator: 'hcjmartin/skills-repo@skill-creator',
     source: 'hcjmartin/skills-repo',
     skill: 'skill-creator',
-    command: `npx -y skills@${SKILLS_PIN} add hcjmartin/skills-repo --skill skill-creator --yes --json`,
+    command: `npx -y skills@${SKILLS_PIN} add hcjmartin/skills-repo --skill skill-creator --yes --json -p`,
   },
   {
     locator: 'vercel-labs/agent-skills@web-design-guidelines#v2.1.0',
     source: 'vercel-labs/agent-skills',
     skill: 'web-design-guidelines',
     ref: 'v2.1.0',
-    command: `npx -y skills@${SKILLS_PIN} add vercel-labs/agent-skills#v2.1.0 --skill web-design-guidelines --yes --json`,
+    command: `npx -y skills@${SKILLS_PIN} add vercel-labs/agent-skills#v2.1.0 --skill web-design-guidelines --yes --json -p`,
   },
   {
     locator: 'https://github.com/hcjmartin/agent-skills@review-code#8f7e6d5',
     source: 'https://github.com/hcjmartin/agent-skills',
     skill: 'review-code',
     ref: '8f7e6d5',
-    command: `npx -y skills@${SKILLS_PIN} add https://github.com/hcjmartin/agent-skills#8f7e6d5 --skill review-code --yes --json`,
+    command: `npx -y skills@${SKILLS_PIN} add https://github.com/hcjmartin/agent-skills#8f7e6d5 --skill review-code --yes --json -p`,
   },
   {
     locator: 'https://flocker.md/skills@research-notes',
     source: 'https://flocker.md/skills',
     skill: 'research-notes',
-    command: `npx -y skills@${SKILLS_PIN} add https://flocker.md/skills --skill research-notes --yes --json`,
+    command: `npx -y skills@${SKILLS_PIN} add https://flocker.md/skills --skill research-notes --yes --json -p`,
   },
   {
     locator: 'git@github.com:hcjmartin/skills-repo@deploy-helper',
     source: 'git@github.com:hcjmartin/skills-repo',
     skill: 'deploy-helper',
-    command: `npx -y skills@${SKILLS_PIN} add git@github.com:hcjmartin/skills-repo --skill deploy-helper --yes --json`,
+    command: `npx -y skills@${SKILLS_PIN} add git@github.com:hcjmartin/skills-repo --skill deploy-helper --yes --json -p`,
   },
   {
     // The git@ user-info @ is not a skill separator: what follows is not a valid skill name.
     locator: 'git@github.com:hcjmartin/skills-repo',
     source: 'git@github.com:hcjmartin/skills-repo',
-    command: `npx -y skills@${SKILLS_PIN} add git@github.com:hcjmartin/skills-repo --yes --json`,
+    command: `npx -y skills@${SKILLS_PIN} add git@github.com:hcjmartin/skills-repo --yes --json -p`,
   },
   {
     locator: './vendor/skills@my-skill',
     source: './vendor/skills',
     skill: 'my-skill',
-    command: `npx -y skills@${SKILLS_PIN} add ./vendor/skills --skill my-skill --yes --json`,
+    command: `npx -y skills@${SKILLS_PIN} add ./vendor/skills --skill my-skill --yes --json -p`,
   },
   {
     locator: 'owner/repo',
     source: 'owner/repo',
-    command: `npx -y skills@${SKILLS_PIN} add owner/repo --yes --json`,
+    command: `npx -y skills@${SKILLS_PIN} add owner/repo --yes --json -p`,
   },
   {
     // A trailing empty ref is meaningless and normalized away.
     locator: 'owner/repo#',
     source: 'owner/repo',
-    command: `npx -y skills@${SKILLS_PIN} add owner/repo --yes --json`,
+    command: `npx -y skills@${SKILLS_PIN} add owner/repo --yes --json -p`,
   },
   {
     // No path-like source before the @, so this is not a skill split.
     locator: 'git@server',
     source: 'git@server',
-    command: `npx -y skills@${SKILLS_PIN} add git@server --yes --json`,
+    command: `npx -y skills@${SKILLS_PIN} add git@server --yes --json -p`,
   },
 ]
 
@@ -170,6 +171,23 @@ describe('buildAddInvocation', () => {
   it('appends --global when requested', () => {
     const inv = buildAddInvocation('owner/repo@x', { global: true })
     expect(inv.args[inv.args.length - 1]).toBe('--global')
+    expect(inv.args).not.toContain('-p')
+  })
+
+  it.each(['owner/repo@x', 'owner/repo', './local/skills@x', 'https://proseify.xyz@x'])(
+    '%s passes -p, so a scope: global skills config cannot move the install out of the project',
+    (locator) => {
+      const args = buildAddInvocation(locator).args
+      expect(args.filter((a) => a === '-p')).toHaveLength(1)
+      expect(args).not.toContain('--global')
+    },
+  )
+})
+
+describe('buildRemoveInvocation', () => {
+  it('removes from the project scope only (-p), prompt-suppressed', () => {
+    const inv = buildRemoveInvocation(['alpha', 'beta'])
+    expect(inv.args.slice(inv.args.indexOf('remove'))).toEqual(['remove', 'alpha', 'beta', '-p', '--yes'])
   })
 })
 
@@ -184,9 +202,9 @@ describe('well-known members (SKI-113 workaround)', () => {
   })
 
   it.each([
-    ['https://proseify.xyz@anti-prose-slop', `npx -y skills@${SKILLS_PIN} add https://proseify.xyz --skill anti-prose-slop --yes`],
-    ['https://proseify.xyz', `npx -y skills@${SKILLS_PIN} add https://proseify.xyz --yes`],
-    ['https://www.proseify.xyz/', `npx -y skills@${SKILLS_PIN} add https://www.proseify.xyz/ --yes`],
+    ['https://proseify.xyz@anti-prose-slop', `npx -y skills@${SKILLS_PIN} add https://proseify.xyz --skill anti-prose-slop --yes -p`],
+    ['https://proseify.xyz', `npx -y skills@${SKILLS_PIN} add https://proseify.xyz --yes -p`],
+    ['https://www.proseify.xyz/', `npx -y skills@${SKILLS_PIN} add https://www.proseify.xyz/ --yes -p`],
   ])('%s spawns without --json', (locator, command) => {
     const inv = buildAddInvocation(locator)
     expect([inv.command, ...inv.args].join(' ')).toBe(command)

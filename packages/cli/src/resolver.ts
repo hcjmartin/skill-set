@@ -13,6 +13,7 @@ import {
   selectInstalledResult,
   type UpstreamSecurity,
 } from './upstream-add.ts'
+import { configSignature, lockfileOffError, lockfileOffSource, upstreamConfigFiles } from './upstream-config.ts'
 
 /** Upstream pin, exact: every bump is deliberate (the weekly compat job watches upstream drift). */
 export const SKILLS_PIN = '1.11.0'
@@ -195,7 +196,8 @@ export function buildAddInvocation(locator: string, opts?: { global?: boolean })
   args.push('--yes')
   // TEMPORARY (SKI-113, until SKI-139): no --json for bare-domain well-known sources.
   if (wellKnownLockSource(locator) === undefined) args.push('--json')
-  if (opts?.global === true) args.push('--global')
+  // Explicit scope: a user's `scope: global` config must not move a project install.
+  args.push(opts?.global === true ? '--global' : '-p')
   return withTelemetryOptOut(args)
 }
 
@@ -213,7 +215,7 @@ export function buildUpdateInvocation(skills: readonly string[]): SkillsInvocati
 
 /** Builds the pinned upstream remove invocation (project scope, prompt-suppressed). */
 export function buildRemoveInvocation(skills: readonly string[]): SkillsInvocation {
-  return withTelemetryOptOut(['remove', ...skills, '--yes'])
+  return withTelemetryOptOut(['remove', ...skills, '-p', '--yes'])
 }
 
 function withTelemetryOptOut(args: string[]): SkillsInvocation {
@@ -406,11 +408,15 @@ export async function runUpstream(
   if (!target.ok) return target
   const guard = guardSkillsLock(opts.cwd)
   let own = invocation.args
+  const verb = invocation.args[skillsUpstream.command().prefix.length]
   if (guard.newer !== undefined) {
     // The pinned upstream refuses a lock version it does not know. Add can skip the lock; update and remove cannot.
-    const verb = invocation.args[skillsUpstream.command().prefix.length]
     if (verb !== 'add') return newerLockRefusal(verb ?? 'run', guard.newer)
     own = [...own, '--no-lockfile']
+  }
+  if ((verb === 'add' && !own.includes('--list') && !own.includes('--no-lockfile')) || verb === 'remove') {
+    const off = await lockfileOff(opts.cwd, opts.runner)
+    if (off !== undefined) return { ok: false, error: off }
   }
   const args = opts.extraArgs === undefined || opts.extraArgs.length === 0 ? own : [...own, ...opts.extraArgs]
   opts.onInvocation?.({ ...invocation, args })
@@ -423,6 +429,34 @@ export async function runUpstream(
       // A failed newer-lock restore must not hide the upstream result or original error.
     }
   }
+}
+
+const lockfileChecks = new Map<string, string | undefined>()
+
+/** Refuses up front when the user's skills config turns the lockfile off; runUpstream checks again per spawn, from cache. */
+export async function checkLockfileOn(cwd: string, runner?: CommandRunner): Promise<Result<void>> {
+  const off = await lockfileOff(cwd, runner)
+  return off === undefined ? { ok: true, data: undefined } : { ok: false, error: off }
+}
+
+/**
+ * The user's skills config can set `lockfile: false`, and then add and remove leave skills-lock.json
+ * alone. Asks the pinned upstream for the value it will use, before anything is changed. Only spawns
+ * when a config file could apply; an unreadable answer lets the real command report its own error.
+ */
+async function lockfileOff(cwd: string, runner: CommandRunner | undefined): Promise<SkillSetError | undefined> {
+  const files = upstreamConfigFiles(cwd)
+  const signature = configSignature(files)
+  if (signature === undefined) return undefined
+  const key = `${resolve(cwd)}\n${signature}`
+  if (!lockfileChecks.has(key)) {
+    const { command, args, env } = withTelemetryOptOut(['config', 'get', 'lockfile', '--json'])
+    const run = await (runner ?? runCommand)(command, args, { cwd, env, capture: true })
+    if (!run.ok || run.data.exitCode !== 0) return undefined
+    lockfileChecks.set(key, lockfileOffSource(run.data.stdout))
+  }
+  const source = lockfileChecks.get(key)
+  return source === undefined ? undefined : lockfileOffError(source, files)
 }
 
 function newerLockRefusal(verb: string, version: number): Result<never> {

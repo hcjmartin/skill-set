@@ -274,6 +274,20 @@ describe('a skills-lock.json version newer than skill-set reads', () => {
     expect(readFileSync(lockPath(cwd), 'utf8')).toBe(original)
   })
 
+  it('remove prints no "running:" line when it refuses a version 3 lock', async () => {
+    const cwd = project()
+    const up = upstream('1.11.0')
+    await cli(cwd, up, ['init', 'kit', 'hcjmartin/alpha-repo@alpha'])
+    await cli(cwd, up, ['install', 'kit'])
+    writeFileSync(lockPath(cwd), v3({ alpha: { source: 'hcjmartin/alpha-repo', sourceType: 'github', computedHash: 'x' } }))
+
+    const removed = await cli(cwd, up, ['remove', 'kit', '--yes'])
+
+    expect(removed.code).not.toBe(0)
+    expect(removed.out).toContain('cleanup command on approval')
+    expect(removed.out).not.toContain('running:')
+  })
+
   it('fails clearly, naming the skill, when an entry lacks a field skill-set needs', async () => {
     const cwd = project()
     const original = v3({ 'broken-skill': { source: 'a/b', computedHash: 'x' } })

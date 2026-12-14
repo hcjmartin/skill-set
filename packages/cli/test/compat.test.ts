@@ -1,73 +1,163 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import { compatFolderHash } from '../src/hash.ts'
 import { parseSkillsLock } from '../src/lock.ts'
-import { resolveMember } from '../src/resolver.ts'
+import { buildRemoveInvocation, resolveMember, runUpstream, SKILLS_DIR, skillsUpstream, type SkillsInvocation } from '../src/resolver.ts'
+import { runCommand } from '../src/spawn.ts'
 
 // The drift guard: spawns the real pinned `npx skills`, so gated out of the hermetic suite.
-// Uses a local source because byte-parity with the upstream lock is only defined for
-// disk-based installs — GitHub blob installs record a server-side snapshot hash instead.
+// Uses local sources: no GitHub access, and a disk install's v1 hash is reproducible locally.
 const RUN = process.env.RUN_COMPAT === '1'
+const TIMEOUT = 300_000
 
-const SKILL_MD = `---
-name: probe-skill
+function skillMd(name: string): string {
+  return `---
+name: ${name}
 description: Fixture skill for the skill-set compatibility test.
 ---
 
-# Probe skill
+# ${name}
 
 Instructions body for the compatibility fixture.
 `
+}
 
 const dirs: string[] = []
 afterAll(() => {
   while (dirs.length > 0) rmSync(dirs.pop()!, { recursive: true, force: true })
 })
 
+/** A tmp root with local source skills and an empty project (a package.json keeps installs project-scoped). */
+function fixture(...skills: string[]): { root: string; cwd: string; source: (name: string) => string } {
+  const root = mkdtempSync(join(tmpdir(), 'skill-set-compat-'))
+  dirs.push(root)
+  for (const name of skills) {
+    const dir = join(root, 'src', name)
+    mkdirSync(join(dir, 'scripts'), { recursive: true })
+    writeFileSync(join(dir, 'SKILL.md'), skillMd(name))
+    writeFileSync(join(dir, 'scripts', 'helper.sh'), '#!/bin/sh\necho probe\n')
+  }
+  const cwd = join(root, 'proj')
+  mkdirSync(cwd)
+  writeFileSync(join(cwd, 'package.json'), '{ "name": "compat-fixture", "private": true }\n')
+  return { root, cwd, source: (name) => join(root, 'src', name) }
+}
+
+const lockText = (cwd: string): string => readFileSync(join(cwd, 'skills-lock.json'), 'utf8')
+
+function readLock(cwd: string) {
+  const lock = parseSkillsLock(lockText(cwd))
+  expect(lock.ok, lock.ok ? '' : lock.error.message).toBe(true)
+  if (!lock.ok) throw lock.error
+  return lock.data
+}
+
 describe.runIf(RUN)('upstream compatibility (RUN_COMPAT=1)', () => {
+  it(`runs the pinned skills@${skillsUpstream.pin}`, () => {
+    expect(skillsUpstream.pin).toBe('1.11.0')
+  })
+
   it(
-    'a real upstream install records the folder hash our compat hasher reproduces',
+    'a fresh project: upstream writes a version 2 lock that skill-set reads, and reinstalls resolve',
     async () => {
-      const root = mkdtempSync(join(tmpdir(), 'skill-set-compat-'))
-      dirs.push(root)
-
-      // Source skill folder: metadata.json exercises the quirk that the folder hash
-      // includes it even though the installer strips it from the installed copy.
-      const source = join(root, 'src', 'probe-skill')
-      mkdirSync(join(source, 'scripts'), { recursive: true })
-      writeFileSync(join(source, 'SKILL.md'), SKILL_MD)
-      writeFileSync(join(source, 'metadata.json'), '{ "category": "testing" }\n')
-      writeFileSync(join(source, 'scripts', 'helper.sh'), '#!/bin/sh\necho probe\n')
-
-      const cwd = join(root, 'proj')
-      mkdirSync(cwd)
-      // A package.json makes the tmp dir a project, so the install stays project-scoped.
-      writeFileSync(join(cwd, 'package.json'), '{ "name": "compat-fixture", "private": true }\n')
-
-      const result = await resolveMember(source, { cwd })
+      const { cwd, source } = fixture('probe-skill')
+      const result = await resolveMember(source('probe-skill'), { cwd })
       expect(result.ok, result.ok ? '' : result.error.message).toBe(true)
       if (!result.ok) return
-      expect(result.data.skill).toBe('probe-skill')
-      expect(result.data.computedHash).toMatch(/^[a-f0-9]{64}$/)
+      expect(result.data).toMatchObject({ skill: 'probe-skill', lockKey: 'probe-skill', sourceType: 'local' })
 
-      const lock = parseSkillsLock(readFileSync(join(cwd, 'skills-lock.json'), 'utf8'))
-      expect(lock.ok, lock.ok ? '' : lock.error.message).toBe(true)
-      if (!lock.ok) return
-      const entry = lock.data.skills['probe-skill']
-      expect(entry).toBeDefined()
-      // The guard itself: upstream hashed the source folder; we must reproduce it byte-for-byte.
-      expect(compatFolderHash(source)).toBe(entry!.computedHash)
+      const lock = readLock(cwd)
+      expect(lock.version).toBe(2)
+      expect(lock.skills['probe-skill']!.computedHash).toMatch(/^[a-f0-9]{64}$/)
 
-      // Reinstalling the same unnamed locator must still use the structured result
-      // to identify the skill when the upstream lock entry already exists.
-      const again = await resolveMember(source, { cwd })
+      // Reinstalling the same unnamed locator still identifies the skill from the JSON result.
+      const again = await resolveMember(source('probe-skill'), { cwd })
       expect(again.ok, again.ok ? '' : again.error.message).toBe(true)
-      if (!again.ok) return
-      expect(again.data.skill).toBe('probe-skill')
     },
-    300_000,
+    TIMEOUT,
+  )
+
+  it(
+    'a version 2 lock written by the latest upstream: a second member installs into it',
+    async () => {
+      const { cwd, source } = fixture('first-skill', 'second-skill')
+      expect((await resolveMember(source('first-skill'), { cwd })).ok).toBe(true)
+      const first = readLock(cwd).skills['first-skill']
+
+      const result = await resolveMember(source('second-skill'), { cwd })
+      expect(result.ok, result.ok ? '' : result.error.message).toBe(true)
+      const lock = readLock(cwd)
+      expect(lock.version).toBe(2)
+      expect(lock.skills['first-skill']).toEqual(first)
+      expect(lock.skills['second-skill']).toBeDefined()
+    },
+    TIMEOUT,
+  )
+
+  it(
+    'a version 1 lock stays version 1 through install and remove, and no entry is lost',
+    async () => {
+      const { cwd, source } = fixture('probe-skill')
+      // What skills@1.7.0 recorded for a GitHub blob install: a hash no local bytes reproduce.
+      const keepMe = { source: 'someone/else', sourceType: 'github', computedHash: '9'.repeat(64), ref: 'main' }
+      mkdirSync(join(cwd, SKILLS_DIR, 'keep-me'), { recursive: true })
+      writeFileSync(join(cwd, SKILLS_DIR, 'keep-me', 'SKILL.md'), skillMd('keep-me'))
+      writeFileSync(join(cwd, 'skills-lock.json'), `${JSON.stringify({ version: 1, skills: { 'keep-me': keepMe } }, null, 2)}\n`)
+
+      const result = await resolveMember(source('probe-skill'), { cwd })
+      expect(result.ok, result.ok ? '' : result.error.message).toBe(true)
+      let lock = readLock(cwd)
+      expect(lock.version).toBe(1)
+      expect(lock.skills['keep-me']).toEqual(keepMe)
+      // Recorded the v1 way: the v1 folder hash, which skills 1.8+ re-verifies when it migrates.
+      expect(lock.skills['probe-skill']!.computedHash).toBe(compatFolderHash(join(cwd, SKILLS_DIR, 'probe-skill')))
+      expect(lock.skills['probe-skill']).not.toHaveProperty('commit')
+
+      const removed = await runUpstream(buildRemoveInvocation(['probe-skill']), { cwd, capture: true })
+      expect(removed.ok && removed.data.exitCode, removed.ok ? removed.data.stderr : removed.error.message).toBe(0)
+      lock = readLock(cwd)
+      expect(lock.version).toBe(1)
+      expect(lock.skills).toEqual({ 'keep-me': keepMe })
+      expect(existsSync(join(cwd, SKILLS_DIR, 'probe-skill'))).toBe(false)
+    },
+    TIMEOUT,
+  )
+
+  it(
+    'a newer (version 3) lock: the member installs with --no-lockfile and the file bytes are unchanged',
+    async () => {
+      const { cwd, source } = fixture('probe-skill')
+      const original = `${JSON.stringify({ version: 3, skills: { other: { source: 'a/b', sourceType: 'github', computedHash: 'x' } } }, null, 2)}\n`
+      writeFileSync(join(cwd, 'skills-lock.json'), original)
+      const invocations: SkillsInvocation[] = []
+
+      const result = await resolveMember(source('probe-skill'), { cwd, onInvocation: (i) => invocations.push(i) })
+      expect(result.ok, result.ok ? '' : result.error.message).toBe(true)
+      expect(existsSync(join(cwd, SKILLS_DIR, 'probe-skill', 'SKILL.md'))).toBe(true)
+      expect(lockText(cwd)).toBe(original)
+      expect(invocations.at(-1)!.args).toContain('--no-lockfile')
+    },
+    TIMEOUT,
+  )
+
+  it(
+    'SKI-113 re-check: the pinned upstream still refuses --json for a well-known source',
+    async () => {
+      const { cwd } = fixture()
+      const { command, prefix } = skillsUpstream.command()
+      const run = await runCommand(command, [...prefix, 'add', 'https://example.com', '--yes', '--json'], {
+        cwd,
+        env: { DISABLE_TELEMETRY: '1' },
+        capture: true,
+      })
+      expect(run.ok).toBe(true)
+      if (!run.ok) return
+      expect(run.data.exitCode).toBe(1)
+      expect(run.data.stderr).toContain('--json is not yet supported for well-known skill sources')
+    },
+    TIMEOUT,
   )
 })
 

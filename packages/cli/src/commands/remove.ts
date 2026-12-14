@@ -1,7 +1,5 @@
-import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, readdirSync, rmSync } from 'node:fs'
 import { ErrorCodes, SkillSetError, type Result } from '../errors.ts'
-import { parseSkillsLock } from '../lock.ts'
 import { MANIFEST_SUFFIX } from '../manifest.ts'
 import { listSetNames, loadManifest, readSetSource, SETS_DIR, setPaths, writeIndex } from '../project.ts'
 import {
@@ -14,6 +12,7 @@ import {
   snapshotSetsDir,
 } from '../resolver.ts'
 import { findLockKey, installedSkillName } from '../skill-name.ts'
+import { readProjectSkillsLock } from '../skills-lock.ts'
 import { formatInvocation, splitFlags, usageError, type CommandContext, type CommandResult } from './context.ts'
 
 export const REMOVE_USAGE = 'skill-set remove <set>'
@@ -97,6 +96,17 @@ export async function cmdRemove(args: string[], ctx: CommandContext): Promise<Co
     if (restoreSetsDir(ctx.cwd, guard)) ctx.ui.out(ctx.ui.style('yellow', SETS_DIR_RESTORED_NOTICE))
     if (!run.ok) {
       failAll(run.error.code, run.error.message)
+      if (run.error.code === ErrorCodes.LOCK_VERSION) {
+        // Refused before any spawn: nothing was removed.
+        return {
+          ok: false,
+          error: new SkillSetError(run.error.code, `${run.error.message}. The set ${JSON.stringify(name)} was not removed.`, {
+            hint: run.error.hint,
+            data: { name, attemptedSkills: removable, setRemoved: false },
+            cause: run.error,
+          }),
+        }
+      }
       return {
         ok: false,
         error: new SkillSetError(
@@ -196,16 +206,13 @@ function referenceCount(
 
   // Each of my skills' recorded upstream source, for the source-level sharing fallback.
   const sourceOf = new Map<string, string>()
-  const lockPath = join(ctx.cwd, 'skills-lock.json')
-  if (existsSync(lockPath)) {
-    const upstream = parseSkillsLock(readFileSync(lockPath, 'utf8'), { filename: 'skills-lock.json' })
-    if (!upstream.ok) return upstream
-    const keys = Object.keys(upstream.data.skills)
-    for (const skill of mine.keys()) {
-      const key = findLockKey(keys, skill)
-      const entry = key === undefined ? undefined : upstream.data.skills[key]
-      if (entry !== undefined) sourceOf.set(skill, entry.source)
-    }
+  const upstream = readProjectSkillsLock(ctx.cwd)
+  if (!upstream.ok) return upstream
+  const keys = Object.keys(upstream.data.skills)
+  for (const skill of mine.keys()) {
+    const key = findLockKey(keys, skill)
+    const entry = key === undefined ? undefined : upstream.data.skills[key]
+    if (entry !== undefined) sourceOf.set(skill, entry.source)
   }
 
   const shared = new Map<string, string>()

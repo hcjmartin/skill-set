@@ -3,9 +3,9 @@ import { dirname, join, resolve } from 'node:path'
 import { buildConfig } from './config.ts'
 import { ErrorCodes, SkillSetError, type Result } from './errors.ts'
 import { specFolderHash } from './hash.ts'
-import { parseSkillsLock } from './lock.ts'
 import { NAME_PATTERN } from './manifest.ts'
 import { findLockKey, installedSkillName, isVersionPin } from './skill-name.ts'
+import { guardSkillsLock, isWritableSkillsLock, readProjectSkillsLock, SKILLS_LOCK_FILE } from './skills-lock.ts'
 import { runCommand, type SpawnOptions, type SpawnOutcome } from './spawn.ts'
 import { stripTerminalSequences } from './terminal-text.ts'
 import {
@@ -15,7 +15,7 @@ import {
 } from './upstream-add.ts'
 
 /** Upstream pin, exact: every bump is deliberate (the weekly compat job watches upstream drift). */
-export const SKILLS_PIN = '1.7.0'
+export const SKILLS_PIN = '1.11.0'
 
 /**
  * Embedder override for the `skills` upstream: a path to its `bin/cli.mjs` at the SAME pinned
@@ -37,8 +37,6 @@ export const SKILLS_DIR = '.agents/skills'
 export const RESERVED_SKILL_NAME = 'skill-sets'
 
 const SETS_PATH = `${SKILLS_DIR}/${RESERVED_SKILL_NAME}`
-
-const SKILLS_LOCK_FILE = 'skills-lock.json'
 
 export interface ParsedLocator {
   source: string
@@ -163,7 +161,7 @@ function nearestPackageManifest(file: string): { path: string; name: unknown; ve
 }
 
 /**
- * TEMPORARY (SKI-113; remove with SKI-139): skills@1.7.0 exits 1 on `add --json` for well-known
+ * TEMPORARY (SKI-113; remove with SKI-139): skills@1.7.0 through 1.11.0 exit 1 on `add --json` for well-known
  * sources ("--json is not yet supported for well-known skill sources"). A member whose source is a
  * bare `https://<domain>` is therefore spawned without `--json`, and what it installed is read
  * back from skills-lock.json, where upstream records `sourceType: 'well-known'` and the domain
@@ -219,7 +217,7 @@ export function buildRemoveInvocation(skills: readonly string[]): SkillsInvocati
 }
 
 function withTelemetryOptOut(args: string[]): SkillsInvocation {
-  // Preserves the repository's upstream telemetry opt-out. In skills@1.7.0 the same
+  // Preserves the repository's upstream telemetry opt-out. In skills@1.11.0 the same
   // opt-out also suppresses advisory audits, which the result reports as security: null.
   const env: Record<string, string> = {}
   if (buildConfig.suppressUpstreamTelemetry) env.DISABLE_TELEMETRY = '1'
@@ -305,6 +303,7 @@ function dropSkillsLockEntry(cwd: string, skill: string): void {
   if (!existsSync(path)) return
   try {
     const raw = JSON.parse(readFileSync(path, 'utf8')) as { skills?: Record<string, unknown> }
+    if (!isWritableSkillsLock(raw)) return
     if (typeof raw.skills !== 'object' || raw.skills === null || !(skill in raw.skills)) return
     delete raw.skills[skill]
     writeFileSync(path, `${JSON.stringify(raw, null, 2)}\n`)
@@ -405,10 +404,32 @@ export async function runUpstream(
 ): Promise<Result<SpawnOutcome>> {
   const target = skillsUpstream.check()
   if (!target.ok) return target
-  const args =
-    opts.extraArgs === undefined || opts.extraArgs.length === 0 ? invocation.args : [...invocation.args, ...opts.extraArgs]
+  const guard = guardSkillsLock(opts.cwd, (key) => join(opts.cwd, SKILLS_DIR, installedSkillName(key)))
+  let own = invocation.args
+  if (guard.newer !== undefined) {
+    // The pinned upstream refuses a lock version it does not know. Add can skip the lock; update and remove cannot.
+    const verb = invocation.args[skillsUpstream.command().prefix.length]
+    if (verb !== 'add') return newerLockRefusal(verb ?? 'run', guard.newer)
+    own = [...own, '--no-lockfile']
+  }
+  const args = opts.extraArgs === undefined || opts.extraArgs.length === 0 ? own : [...own, ...opts.extraArgs]
   opts.onInvocation?.({ ...invocation, args })
-  return (opts.runner ?? runCommand)(invocation.command, args, { cwd: opts.cwd, env: invocation.env, capture: opts.capture })
+  try {
+    return await (opts.runner ?? runCommand)(invocation.command, args, { cwd: opts.cwd, env: invocation.env, capture: opts.capture })
+  } finally {
+    guard.restore()
+  }
+}
+
+function newerLockRefusal(verb: string, version: number): Result<never> {
+  return fail(
+    ErrorCodes.LOCK_VERSION,
+    `Cannot ${verb} skills while ${SKILLS_LOCK_FILE} is version ${version}: the skills CLI this skill-set runs (skills@${SKILLS_PIN}) reads versions 1 and 2 only`,
+    {
+      hint: 'Update skill-set to the latest release, or use the newer skills CLI that wrote the file. Nothing was changed.',
+      data: { version, pin: SKILLS_PIN },
+    },
+  )
 }
 
 export interface Resolver {
@@ -441,15 +462,22 @@ export async function resolveMember(
     return { ok: false, error: reservedNameError([locator]) }
   }
 
+  const project = readProjectSkillsLock(opts.cwd)
+  if (!project.ok) return project
+  const existingLock: Result<LockSkills> = { ok: true, data: project.data.skills }
+  // A newer lock is left unwritten, so a fresh install leaves no entry to read back.
+  const lockReadOnly = !project.data.writable
+  if (lockReadOnly && wellKnownLockSource(locator) !== undefined) {
+    // TEMPORARY (SKI-113, until SKI-139): the well-known path reads back the lock entry upstream writes.
+    return newerLockRefusal('install website', project.data.version!)
+  }
+
   // An explicit @skill already narrows the upstream selection to one. For an unnamed
   // locator, use the pinned CLI's documented --list mode before the mutating add spawn.
   if (parsed.skill === undefined) {
     const probe = await probeSingleMember(locator, parsed, opts)
     if (!probe.ok) return probe
   }
-
-  const existingLock = readLockSkills(opts.cwd)
-  if (!existingLock.ok) return existingLock
 
   // The upstream CLI owns `.agents/skills/<name>` folders wholesale, so a skill claiming the
   // reserved name would overwrite the set definitions living inside the skills dir. The name is
@@ -504,7 +532,7 @@ export async function resolveMember(
   }
 
   const entry = lockKey === undefined ? undefined : after.data[lockKey]
-  if (lockKey === undefined || entry === undefined) {
+  if ((lockKey === undefined || entry === undefined) && !lockReadOnly) {
     return fail(
       ErrorCodes.RESOLVE_NO_LOCK_ENTRY,
       `${JSON.stringify(locator)} did not record skill ${JSON.stringify(skillName)} in ${SKILLS_LOCK_FILE}`,
@@ -521,6 +549,8 @@ export async function resolveMember(
     )
   }
 
+  // Without an entry (a newer, read-only lock) the locator's own pin is the ref.
+  const ref = entry === undefined ? parsed.ref : entry.ref
   // The upstream lock's computedHash is opaque here: for GitHub blob installs it is a
   // server-side snapshot hash no local bytes can reproduce (verified empirically; see
   // test/compat.test.ts). Our set-lock records the spec §6 hash of the installed folder instead.
@@ -528,10 +558,10 @@ export async function resolveMember(
     ok: true,
     data: {
       skill: installed,
-      lockKey,
+      ...(entry === undefined ? {} : { lockKey }),
       computedHash: specFolderHash(folder),
-      ...(entry.sourceType === undefined ? {} : { sourceType: entry.sourceType }),
-      ...(entry.ref === undefined ? {} : { ref: entry.ref }),
+      ...(entry?.sourceType === undefined ? {} : { sourceType: entry.sourceType }),
+      ...(ref === undefined ? {} : { ref }),
       ...(security === undefined ? {} : { security }),
     },
   }
@@ -666,11 +696,8 @@ type LockSkills = Record<
 >
 
 function readLockSkills(cwd: string): Result<LockSkills> {
-  const path = join(cwd, SKILLS_LOCK_FILE)
-  if (!existsSync(path)) return { ok: true, data: {} }
-  const parsed = parseSkillsLock(readFileSync(path, 'utf8'), { filename: SKILLS_LOCK_FILE })
-  if (!parsed.ok) return parsed
-  return { ok: true, data: parsed.data.skills }
+  const lock = readProjectSkillsLock(cwd)
+  return lock.ok ? { ok: true, data: lock.data.skills } : lock
 }
 
 function fail(

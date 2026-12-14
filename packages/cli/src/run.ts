@@ -1,6 +1,7 @@
 import pkg from '../package.json' with { type: 'json' }
 import { ErrorCodes, SkillSetError, type Result, type SkillSetErrorCode } from './errors.ts'
 import { type CommandRunner } from './resolver.ts'
+import { setSkillsLockNoticeSink } from './skills-lock.ts'
 import { createUi, type Writer } from './ui.ts'
 import { recordLastError } from './last-error.ts'
 import { cmdAdd } from './commands/add.ts'
@@ -167,6 +168,7 @@ export async function run(argv: readonly string[], overrides: RunOverrides = {})
       }),
     }
   } else {
+    const detachNotice = setSkillsLockNoticeSink((line) => ui.warn(line))
     try {
       result = await command.handler(args, ctx)
     } catch (cause) {
@@ -177,6 +179,8 @@ export async function run(argv: readonly string[], overrides: RunOverrides = {})
           cause,
         }),
       }
+    } finally {
+      detachNotice()
     }
   }
 

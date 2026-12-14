@@ -35,7 +35,7 @@ interface FakeSkills {
   captureFlags: Array<boolean | undefined>
 }
 
-/** skills@1.7.0 sanitizeName, copied rather than imported: the folder a raw skill name installs into. */
+/** skills@1.11.0 sanitizeName for ASCII names, copied rather than imported: the folder a raw skill name installs into. */
 function upstreamFolder(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9._]+/g, '-').replace(/^[.-]+|[.-]+$/g, '').substring(0, 255) || 'unnamed-skill'
 }
@@ -188,9 +188,9 @@ describe('authoring round-trip: init → install → lock → build → verify �
     expect(existsSync(join(cwd, SKILLS_DIR, 'alpha'))).toBe(true)
     expect(existsSync(join(cwd, SKILLS_DIR, 'beta-repo'))).toBe(true)
     // Named member forwards --skill; both spawns are the pinned invocation.
-    expect(fake.calls[0]).toEqual(['npx', '-y', 'skills@1.7.0', 'add', 'hcjmartin/alpha-repo', '--skill', 'alpha', '--yes', '--json'])
-    expect(fake.calls[1]).toEqual(['npx', '-y', 'skills@1.7.0', 'add', 'hcjmartin/beta-repo', '--list'])
-    expect(fake.calls[2]).toEqual(['npx', '-y', 'skills@1.7.0', 'add', 'hcjmartin/beta-repo', '--yes', '--json'])
+    expect(fake.calls[0]).toEqual(['npx', '-y', 'skills@1.11.0', 'add', 'hcjmartin/alpha-repo', '--skill', 'alpha', '--yes', '--json'])
+    expect(fake.calls[1]).toEqual(['npx', '-y', 'skills@1.11.0', 'add', 'hcjmartin/beta-repo', '--list'])
+    expect(fake.calls[2]).toEqual(['npx', '-y', 'skills@1.11.0', 'add', 'hcjmartin/beta-repo', '--yes', '--json'])
     expect(out.split('\n').filter((line) => line.startsWith('running:'))).toEqual(fake.calls.map((call) => `running: ${call.join(' ')}`))
   })
 
@@ -253,8 +253,8 @@ describe('authoring round-trip: init → install → lock → build → verify �
     expect(code).toBe(0)
     expect(out).toContain('hcjmartin/alpha-repo@alpha → alpha')
     expect(out).toContain('hcjmartin/beta-repo → beta-repo')
-    expect(out).toContain('mutation boundary: npx -y skills@1.7.0 update alpha beta-repo -p --yes')
-    expect(fake.calls.at(-1)).toEqual(['npx', '-y', 'skills@1.7.0', 'update', 'alpha', 'beta-repo', '-p', '--yes'])
+    expect(out).toContain('mutation boundary: npx -y skills@1.11.0 update alpha beta-repo -p --yes')
+    expect(fake.calls.at(-1)).toEqual(['npx', '-y', 'skills@1.11.0', 'update', 'alpha', 'beta-repo', '-p', '--yes'])
     const after = parseSetLock(readFileSync(join(setDir, 'my-tools.skill-set.lock.json'), 'utf8'))
     expect(before.ok && after.ok && before.data.setHash !== after.data.setHash).toBe(true)
     // The re-lock accepted the updated bytes, so frozen verify is green again.
@@ -266,7 +266,7 @@ describe('authoring round-trip: init → install → lock → build → verify �
     const otherFake = fakeSkills(other)
     await cli(other, otherFake, ['init', 'p', 'hcjmartin/x-repo@x'])
     await cli(other, otherFake, ['install', 'p', '--', '--verbose'])
-    expect(otherFake.calls[0]).toEqual(['npx', '-y', 'skills@1.7.0', 'add', 'hcjmartin/x-repo', '--skill', 'x', '--yes', '--json', '--verbose'])
+    expect(otherFake.calls[0]).toEqual(['npx', '-y', 'skills@1.11.0', 'add', 'hcjmartin/x-repo', '--skill', 'x', '--yes', '--json', '--verbose'])
   })
 
   it('our own flags after -- forward to upstream instead of switching our modes', async () => {
@@ -280,7 +280,7 @@ describe('authoring round-trip: init → install → lock → build → verify �
     expect(out).not.toContain('Usage: skill-set')
     expect(out.trimStart().startsWith('{')).toBe(false)
     expect(otherFake.calls[0]).toEqual([
-      'npx', '-y', 'skills@1.7.0', 'add', 'hcjmartin/y-repo', '--skill', 'y', '--yes', '--json', '--json', '--help',
+      'npx', '-y', 'skills@1.11.0', 'add', 'hcjmartin/y-repo', '--skill', 'y', '--yes', '--json', '--json', '--help',
     ])
   })
 })
@@ -296,7 +296,7 @@ describe('a member skill named outside the spec pattern (SKI-168)', () => {
     expect(code).toBe(0)
     expect(out).toContain('2 installed, 0 skipped, 0 failed')
     expect(out).toContain('hcjmartin/helper-repo@My_Helper (source hcjmartin/helper-repo)')
-    expect(fake.calls[0]).toEqual(['npx', '-y', 'skills@1.7.0', 'add', 'hcjmartin/helper-repo', '--skill', 'My_Helper', '--yes', '--json'])
+    expect(fake.calls[0]).toEqual(['npx', '-y', 'skills@1.11.0', 'add', 'hcjmartin/helper-repo', '--skill', 'My_Helper', '--yes', '--json'])
     expect(existsSync(join(cwd, SKILLS_DIR, 'my_helper', 'SKILL.md'))).toBe(true)
     const upstreamLock = JSON.parse(readFileSync(join(cwd, 'skills-lock.json'), 'utf8')) as { skills: Record<string, unknown> }
     expect(Object.keys(upstreamLock.skills).sort()).toEqual(['My_Helper', 'alpha'])
@@ -330,7 +330,7 @@ describe('a member skill named outside the spec pattern (SKI-168)', () => {
   it('update passes the upstream lock key and re-locks', async () => {
     const { code } = await cli(cwd, fake, ['update', 'helpers', '--yes'])
     expect(code).toBe(0)
-    expect(fake.calls.at(-1)).toEqual(['npx', '-y', 'skills@1.7.0', 'update', 'My_Helper', 'alpha', '-p', '--yes'])
+    expect(fake.calls.at(-1)).toEqual(['npx', '-y', 'skills@1.11.0', 'update', 'My_Helper', 'alpha', '-p', '--yes'])
     expect((await cli(cwd, fake, ['verify', 'helpers', '--frozen'])).code).toBe(0)
   })
 
@@ -365,7 +365,7 @@ describe('update confirmation', () => {
     expect(code).toBe(0)
     expect(out).toContain('Update plan for skill-set "u"')
     expect(out).toContain('hcjmartin/alpha-repo@alpha → alpha')
-    expect(out).toContain('mutation boundary: npx -y skills@1.7.0 update alpha -p --yes')
+    expect(out).toContain('mutation boundary: npx -y skills@1.11.0 update alpha -p --yes')
     expect(out).toContain('Aborted — no skills updated, no files changed.')
     expect(fake.calls).toHaveLength(spawnsBefore)
     expect(readFileSync(skillPath, 'utf8')).toBe(skillBefore)
@@ -382,7 +382,7 @@ describe('update confirmation', () => {
 
     expect(code).toBe(0)
     expect(fake.calls.slice(spawnsBefore)).toEqual([
-      ['npx', '-y', 'skills@1.7.0', 'update', 'alpha', '-p', '--yes'],
+      ['npx', '-y', 'skills@1.11.0', 'update', 'alpha', '-p', '--yes'],
     ])
   })
 
@@ -399,7 +399,7 @@ describe('update confirmation', () => {
 
     expect(code).toBe(0)
     expect(fake.calls.slice(spawnsBefore)).toEqual([
-      ['npx', '-y', 'skills@1.7.0', 'update', 'alpha', '-p', '--yes'],
+      ['npx', '-y', 'skills@1.11.0', 'update', 'alpha', '-p', '--yes'],
     ])
   })
 
@@ -416,7 +416,7 @@ describe('update confirmation', () => {
     const envelope = JSON.parse(out) as { ok: boolean; command: string; data: { updated: string[] } }
     expect(envelope).toMatchObject({ ok: true, command: 'update', data: { updated: ['alpha'] } })
     expect(fake.calls.slice(spawnsBefore)).toEqual([
-      ['npx', '-y', 'skills@1.7.0', 'update', 'alpha', '-p', '--yes'],
+      ['npx', '-y', 'skills@1.11.0', 'update', 'alpha', '-p', '--yes'],
     ])
   })
 })
@@ -474,7 +474,7 @@ describe('remove', () => {
     expect(removed.out).toContain('kept alpha: shared with another set')
     // --yes answered the second prompt too: only the unshared skill went to the upstream remove.
     const removeCall = fake.calls.slice(spawnsBefore).find((c) => c[3] === 'remove')
-    expect(removeCall).toEqual(['npx', '-y', 'skills@1.7.0', 'remove', 'beta', '--yes'])
+    expect(removeCall).toEqual(['npx', '-y', 'skills@1.11.0', 'remove', 'beta', '--yes'])
     const index = JSON.parse(readFileSync(join(cwd, SETS_DIR, INDEX_FILENAME), 'utf8')) as { sets: Record<string, unknown> }
     expect(Object.keys(index.sets)).toEqual(['two'])
   })
@@ -499,7 +499,7 @@ describe('remove', () => {
     expect(out).toContain(`Skill-set "kit" (from ${url}) was successfully removed`)
     expect(existsSync(join(cwd, SKILLS_DIR, 'gamma'))).toBe(false)
     const removeCall = fake.calls.slice(spawnsBefore).find((c) => c[3] === 'remove')
-    expect(removeCall).toEqual(['npx', '-y', 'skills@1.7.0', 'remove', 'gamma', '--yes'])
+    expect(removeCall).toEqual(['npx', '-y', 'skills@1.11.0', 'remove', 'gamma', '--yes'])
   })
 
   it('scripted yes/no removes the set but leaves its skills untouched', async () => {
@@ -1045,7 +1045,7 @@ describe('multi-skill members are rejected before install', () => {
     expect(err).toContain('matches 4 available skills (one, two, and 2 more)')
     expect(err).toContain('Name one skill explicitly, e.g. "owner/multi-repo@one". Run "npx skills add owner/multi-repo --list" to see the available names.')
     expect(err).toContain('Nothing was installed')
-    expect(calls).toEqual([['npx', '-y', 'skills@1.7.0', 'add', 'owner/multi-repo', '--list']])
+    expect(calls).toEqual([['npx', '-y', 'skills@1.11.0', 'add', 'owner/multi-repo', '--list']])
     expect(out.split('\n').filter((line) => line.startsWith(`${label}:`))).toEqual([`${label}: ${calls[0]!.join(' ')}`])
     expect(existsSync(join(cwd, 'skills-lock.json'))).toBe(false)
     expect(existsSync(join(cwd, SKILLS_DIR, 'one'))).toBe(false)
@@ -1086,7 +1086,7 @@ describe('multi-skill members are rejected before install', () => {
 
     expect(code).toBe(1)
     expect(err).toContain('matches 4 available skills (one, two, and 2 more)')
-    expect(calls).toEqual([['npx', '-y', 'skills@1.7.0', 'add', 'owner/multi-repo', '--list']])
+    expect(calls).toEqual([['npx', '-y', 'skills@1.11.0', 'add', 'owner/multi-repo', '--list']])
     expect(out.split('\n').filter((line) => line.startsWith('running:'))).toEqual([`running: ${calls[0]!.join(' ')}`])
     expect(existsSync(join(cwd, 'skills-lock.json'))).toBe(false)
     expect(existsSync(join(cwd, SKILLS_DIR, 'one'))).toBe(false)
@@ -1106,7 +1106,7 @@ describe('multi-skill members are rejected before install', () => {
     writeFileSync(manifest, JSON.stringify({ name: 'multi', version: '1.0.0', skills: [locator] }))
     const { code, out, err } = await cli(cwd, { ...fake, runner }, ['add', manifest, '--hash', `sha256:${'a'.repeat(64)}`, '--yes'])
     expect(code).toBe(3)
-    expect(calls).toEqual([['npx', '-y', 'skills@1.7.0', 'add', locator, '--list']])
+    expect(calls).toEqual([['npx', '-y', 'skills@1.11.0', 'add', locator, '--list']])
     expect(out.split('\n').filter((line) => line.startsWith('verifying published content:'))).toEqual([
       `verifying published content: ${calls[0]!.join(' ')}`,
     ])
@@ -1882,7 +1882,7 @@ describe('--dry-run', () => {
     await cli(cwd, fake, ['init', 'd', 'hcjmartin/alpha-repo@alpha'])
     const { code, out } = await cli(cwd, fake, ['install', 'd', '--dry-run'])
     expect(code).toBe(0)
-    expect(out).toContain('would run: npx -y skills@1.7.0 add hcjmartin/alpha-repo --skill alpha --yes --json')
+    expect(out).toContain('would run: npx -y skills@1.11.0 add hcjmartin/alpha-repo --skill alpha --yes --json')
     expect(out).toContain('dry run — no files changed, no skills installed')
     expect(fake.calls).toHaveLength(0)
     expect(existsSync(join(cwd, SKILLS_DIR, 'alpha'))).toBe(false)
@@ -1922,7 +1922,7 @@ describe('--dry-run', () => {
     const { code, out } = await cli(cwd, fake, ['update', 'd', '--dry-run'])
     expect(code).toBe(0)
     expect(out).toContain('hcjmartin/alpha-repo@alpha → alpha')
-    expect(out).toContain('would run: npx -y skills@1.7.0 update alpha -p --yes')
+    expect(out).toContain('would run: npx -y skills@1.11.0 update alpha -p --yes')
     expect(fake.calls.length).toBe(spawnsBefore)
   })
 })

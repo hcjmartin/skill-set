@@ -54,13 +54,15 @@ export class SkillSetError extends Error {
 
 export type Result<T> = { ok: true; data: T } | { ok: false; error: SkillSetError }
 
-/** Keeps an ambiguous member's matching skills when several failures share one error. */
+/** Keeps an ambiguous member's matching skills, and a project lock problem's fix, when several failures share one error. */
 export function memberFailure(locator: string, error: SkillSetError) {
+  const lockProblem = error.code === ErrorCodes.LOCK_VERSION || error.code === ErrorCodes.INVALID_LOCK
   return {
     locator,
     code: error.code,
     message: error.message,
     ...(error.code === ErrorCodes.RESOLVE_AMBIGUOUS ? { hint: error.hint, data: error.data } : {}),
+    ...(lockProblem && error.hint !== undefined ? { hint: error.hint } : {}),
   }
 }
 

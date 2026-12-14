@@ -153,8 +153,15 @@ export function serializeSetLock(lock: SetLock): string {
 
 // --- Upstream project lock (skills-lock.json) read adapter -------------------------------------
 
-const SKILLS_LOCK_VERSION = 1
+/** Upstream lock versions read and written in place: v1 (skills ≤1.7) and v2 (skills 1.8+). */
+export const SKILLS_LOCK_VERSIONS: readonly number[] = [1, 2]
 
+export function isKnownSkillsLockVersion(version: number): boolean {
+  return SKILLS_LOCK_VERSIONS.includes(version)
+}
+
+// The fields skill-set reads. v1 and v2 entries share them; v2 adds commit, computedHashScope,
+// skillName, via, installMode and an empty computedHash for v1 entries it could not re-verify.
 const skillsLockEntrySchema = z.looseObject({
   source: z.string(),
   sourceType: z.string(),
@@ -170,22 +177,30 @@ const skillsLockSchema = z.looseObject({
 
 export type SkillsLock = z.infer<typeof skillsLockSchema>
 
-/** Read-only adapter for the upstream `skills-lock.json` (schema v1). Never wipes on mismatch. */
+/**
+ * Read-only adapter for the upstream `skills-lock.json`. Versions 1 and 2 are read as is. A newer
+ * version is read leniently: only the fields skill-set needs are checked, and the caller must
+ * never write the file. Never wipes on mismatch.
+ */
 export function parseSkillsLock(text: string, opts?: { filename?: string }): Result<SkillsLock> {
   const context = opts?.filename ?? 'skills-lock.json'
   const json = parseStrictJson(text, context)
   if (!json.ok) return json
 
   const raw = json.data as Record<string, unknown> | null
-  if (raw !== null && typeof raw === 'object' && !Array.isArray(raw) && raw.version !== SKILLS_LOCK_VERSION) {
-    return fail(
-      ErrorCodes.LOCK_VERSION,
-      `${context} ${describeVersion(raw.version, 'version')}, but this skill-set implementation reads upstream lock version ${SKILLS_LOCK_VERSION}`,
-      {
-        hint: 'A newer "skills" CLI may have changed its lock format — update skill-set, or re-run the pinned skills version. The file was left untouched.',
-        data: { ...(typeof raw.version === 'number' ? { found: raw.version } : {}), supported: SKILLS_LOCK_VERSION },
-      },
-    )
+  if (raw !== null && typeof raw === 'object' && !Array.isArray(raw)) {
+    const version = raw.version
+    if (typeof version !== 'number' || !Number.isInteger(version) || version < 1) {
+      return fail(
+        ErrorCodes.LOCK_VERSION,
+        `${context} ${describeVersion(version, 'version')}, but this skill-set implementation reads upstream lock versions ${SKILLS_LOCK_VERSIONS.join(' and ')}`,
+        {
+          hint: 'Re-run the skills CLI to rewrite it, or fix the "version" field. The file was left untouched.',
+          data: { ...(typeof version === 'number' ? { found: version } : {}), supported: SKILLS_LOCK_VERSIONS },
+        },
+      )
+    }
+    if (!isKnownSkillsLockVersion(version)) return parseNewerSkillsLock(raw, version, context)
   }
 
   const parsed = skillsLockSchema.safeParse(json.data)
@@ -196,6 +211,35 @@ export function parseSkillsLock(text: string, opts?: { filename?: string }): Res
     })
   }
   return { ok: true, data: parsed.data }
+}
+
+/** A lock from a newer upstream: each entry must still carry the fields skill-set reads, in the same shape. */
+function parseNewerSkillsLock(raw: Record<string, unknown>, version: number, context: string): Result<SkillsLock> {
+  const hint = 'Update skill-set to the latest release. The file was left untouched.'
+  const skills = raw.skills
+  if (typeof skills !== 'object' || skills === null || Array.isArray(skills)) {
+    return fail(ErrorCodes.INVALID_LOCK, `${context} (version ${version}) has no "skills" object that this skill-set can read`, {
+      hint,
+      data: { version },
+    })
+  }
+  const read: SkillsLock['skills'] = {}
+  for (const [skill, value] of Object.entries(skills)) {
+    const entry = skillsLockEntrySchema.safeParse(value)
+    if (!entry.success) {
+      const fields = [...new Set(entry.error.issues.map((i) => String(i.path[0] ?? '(entry)')))]
+      return fail(
+        ErrorCodes.INVALID_LOCK,
+        `${context} (version ${version}) records skill ${JSON.stringify(skill)} without a usable ${fields.map((f) => `"${f}"`).join(', ')}, which skill-set needs`,
+        {
+          hint: `Update skill-set to the latest release, or remove ${JSON.stringify(skill)} with the skills CLI and add it again. The file was left untouched.`,
+          data: { version, skill, fields },
+        },
+      )
+    }
+    read[skill] = entry.data
+  }
+  return { ok: true, data: { ...raw, version, skills: read } }
 }
 
 function fail(

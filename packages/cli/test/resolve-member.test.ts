@@ -220,7 +220,7 @@ describe('resolveMember: bare-domain well-known members (SKI-113 workaround)', (
     return { source, sourceType: 'well-known', computedHash }
   }
 
-  /** Stands in for skills@1.7.0's well-known flow: human output only, lock entry keyed by install name. */
+  /** Stands in for skills@1.11.0's well-known flow: human output only, lock entry keyed by install name. */
   function wellKnownInstall(cwd: string, install: Record<string, LockEntry>, calls: string[][]): CommandRunner {
     return async (_command, args) => {
       calls.push([...args])
@@ -384,7 +384,7 @@ describe('non-spec skill names (SKI-168)', () => {
     ['owner/repo@dotted.name', 'dotted.name', 'dotted.name'],
     ['owner/repo@my--skill', 'my--skill', 'my-skill'],
     ['owner/repo@Café Notes', 'Café Notes', 'caf-notes'],
-    ['owner/repo@技能', '技能', 'unnamed-skill'],
+    ['owner/repo@技能', '技能', '技能'],
   ])('locateMember finds %s via lock key %s and folder %s', (locator, name, folder) => {
     const cwd = upstreamProject(name, folder)
     const result = locateMember(locator, { cwd })

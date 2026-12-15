@@ -15,14 +15,17 @@ export interface ProjectSkillsLock {
 
 let noticeSink: ((line: string) => void) | undefined
 let noticed = false
+let restoreNoticed = false
 
 /** Routes the once-per-run newer-lock warning; returns a function that detaches it. */
 export function setSkillsLockNoticeSink(sink: (line: string) => void): () => void {
   noticeSink = sink
   noticed = false
+  restoreNoticed = false
   return () => {
     noticeSink = undefined
     noticed = false
+    restoreNoticed = false
   }
 }
 
@@ -31,6 +34,15 @@ function noticeNewerVersion(version: number): void {
   noticed = true
   noticeSink?.(
     `warning: skills-lock.json is version ${version}, newer than this skill-set reads. skill-set will not change that file; update skill-set to keep it in step.`,
+  )
+}
+
+/** Warns once per run that a newer lock the skills CLI changed could not be put back. */
+export function noticeSkillsLockNotRestored(): void {
+  if (restoreNoticed) return
+  restoreNoticed = true
+  noticeSink?.(
+    `warning: the skills CLI changed ${SKILLS_LOCK_FILE} and skill-set could not put it back. Check that file, or restore it from version control.`,
   )
 }
 

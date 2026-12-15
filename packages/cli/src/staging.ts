@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import { ErrorCodes, memberFailure, memberFailureHint, SkillSetError, type Result } from './errors.ts'
@@ -7,6 +7,7 @@ import type { Manifest } from './manifest.ts'
 import { SETS_DIR } from './project.ts'
 import { locateMember, resolveMember, type CommandRunner, type SkillsInvocation } from './resolver.ts'
 import { plural } from './text.ts'
+import { PROJECT_CONFIG_FILES } from './upstream-config.ts'
 import type { Ui } from './ui.ts'
 
 const STAGING_DIR = `${SETS_DIR}/.staging`
@@ -30,6 +31,11 @@ export async function stageManifestMembers(
 ): Promise<Result<StagedManifest>> {
   const staging = createStagingProject(opts.cwd)
   if (!staging.ok) return staging
+  const config = copyProjectConfig(opts.cwd, staging.data)
+  if (!config.ok) {
+    removeStagingProject(opts.cwd, staging.data)
+    return config
+  }
   const members: Record<string, SetLockMember> = {}
   const failed: ReturnType<typeof memberFailure>[] = []
   const locators = opts.locators ?? manifest.skills
@@ -98,6 +104,26 @@ export function createStagingProject(cwd: string): Result<string> {
       }
     }
   }
+}
+
+/** The staged spawns read the same project skills config as the real project, so they keep its settings. */
+function copyProjectConfig(cwd: string, staging: string): Result<void> {
+  for (const name of PROJECT_CONFIG_FILES) {
+    const from = join(cwd, name)
+    if (!existsSync(from)) continue
+    try {
+      copyFileSync(from, join(staging, name))
+    } catch (cause) {
+      return {
+        ok: false,
+        error: new SkillSetError(ErrorCodes.UNEXPECTED, `Could not copy ${name} into the staging project: ${(cause as Error).message}`, {
+          hint: `Check that ${name} is readable, then run the command again.`,
+          cause,
+        }),
+      }
+    }
+  }
+  return { ok: true, data: undefined }
 }
 
 export function removeStagingProject(cwd: string, staging: string): void {

@@ -5,7 +5,7 @@ import { ErrorCodes, SkillSetError, type Result } from './errors.ts'
 import { specFolderHash } from './hash.ts'
 import { NAME_PATTERN } from './manifest.ts'
 import { findLockKey, installedSkillName, isVersionPin } from './skill-name.ts'
-import { guardSkillsLock, isWritableSkillsLock, readProjectSkillsLock, SKILLS_LOCK_FILE } from './skills-lock.ts'
+import { guardSkillsLock, isWritableSkillsLock, noticeSkillsLockNotRestored, readProjectSkillsLock, SKILLS_LOCK_FILE } from './skills-lock.ts'
 import { runCommand, type SpawnOptions, type SpawnOutcome } from './spawn.ts'
 import { stripTerminalSequences } from './terminal-text.ts'
 import {
@@ -414,11 +414,11 @@ export async function runUpstream(
     if (verb !== 'add') return newerLockRefusal(verb ?? 'run', guard.newer)
     own = [...own, '--no-lockfile']
   }
-  if ((verb === 'add' && !own.includes('--list') && !own.includes('--no-lockfile')) || verb === 'remove') {
+  const args = opts.extraArgs === undefined || opts.extraArgs.length === 0 ? own : [...own, ...opts.extraArgs]
+  if (((verb === 'add' && !args.includes('--list')) || verb === 'remove') && !skipsLockfileCheck(args)) {
     const off = await lockfileOff(opts.cwd, opts.runner)
     if (off !== undefined) return { ok: false, error: off }
   }
-  const args = opts.extraArgs === undefined || opts.extraArgs.length === 0 ? own : [...own, ...opts.extraArgs]
   opts.onInvocation?.({ ...invocation, args })
   try {
     return await (opts.runner ?? runCommand)(invocation.command, args, { cwd: opts.cwd, env: invocation.env, capture: opts.capture })
@@ -426,7 +426,8 @@ export async function runUpstream(
     try {
       guard.restore()
     } catch {
-      // A failed newer-lock restore must not hide the upstream result or original error.
+      // Keep the upstream result or original error; only warn that the lock stays changed.
+      noticeSkillsLockNotRestored()
     }
   }
 }
@@ -434,9 +435,14 @@ export async function runUpstream(
 const lockfileChecks = new Map<string, string | undefined>()
 
 /** Refuses up front when the user's skills config turns the lockfile off; runUpstream checks again per spawn, from cache. */
-export async function checkLockfileOn(cwd: string, runner?: CommandRunner): Promise<Result<void>> {
-  const off = await lockfileOff(cwd, runner)
+export async function checkLockfileOn(cwd: string, runner?: CommandRunner, extraArgs: readonly string[] = []): Promise<Result<void>> {
+  const off = skipsLockfileCheck(extraArgs) ? undefined : await lockfileOff(cwd, runner)
   return off === undefined ? { ok: true, data: undefined } : { ok: false, error: off }
+}
+
+/** Upstream reads no config with --no-config, and --no-lockfile leaves the lock alone whatever the config says. */
+function skipsLockfileCheck(args: readonly string[]): boolean {
+  return args.includes('--no-config') || args.includes('--no-lockfile')
 }
 
 /**

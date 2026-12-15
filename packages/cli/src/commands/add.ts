@@ -327,7 +327,7 @@ export async function cmdAdd(args: string[], ctx: CommandContext): Promise<Comma
   }
 
   // Before anything is written, so a refusal leaves no set without its skills.
-  const lockfileOn = await checkLockfileOn(ctx.cwd, ctx.runner)
+  const lockfileOn = await checkLockfileOn(ctx.cwd, ctx.runner, ctx.passthrough)
   if (!lockfileOn.ok) return lockfileOn
 
   const confirmed = await ctx.ui.confirm(`Add ${JSON.stringify(name)} and install skills?`)

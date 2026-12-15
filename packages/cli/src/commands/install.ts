@@ -102,7 +102,7 @@ export async function installSet(ctx: CommandContext, name: string): Promise<Com
   }
 
   if (pending.length > 0) {
-    const lockfileOn = await checkLockfileOn(ctx.cwd, ctx.runner)
+    const lockfileOn = await checkLockfileOn(ctx.cwd, ctx.runner, ctx.passthrough)
     if (!lockfileOn.ok) return lockfileOn
   }
 

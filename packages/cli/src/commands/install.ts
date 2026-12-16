@@ -15,6 +15,7 @@ import {
   SKILLS_DIR,
   skillsUpstream,
 } from '../resolver.ts'
+import { refuseNewerSkillsLock } from '../skills-lock.ts'
 import { upstreamTail } from '../progress.ts'
 import type { UpstreamSecurity } from '../upstream-add.ts'
 import { renderSecuritySummary, renderUpstreamPanel, watchForUpstreamExpansion } from '../upstream-output.ts'
@@ -32,6 +33,9 @@ export async function cmdInstall(args: string[], ctx: CommandContext): Promise<C
 
 /** The install flow, shared with `add`: conflict check → satisfied-member skip → resolve. */
 export async function installSet(ctx: CommandContext, name: string): Promise<CommandResult> {
+  const supported = refuseNewerSkillsLock(ctx.cwd)
+  if (!supported.ok) return supported
+
   const manifest = loadManifest(ctx.cwd, name)
   if (!manifest.ok) return manifest
 

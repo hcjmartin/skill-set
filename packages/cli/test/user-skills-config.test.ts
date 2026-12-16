@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -6,7 +6,6 @@ import { ErrorCodes } from '../src/errors.ts'
 import { SETS_DIR } from '../src/project.ts'
 import { runUpstream, SKILLS_DIR, type CommandRunner, type SkillsInvocation } from '../src/resolver.ts'
 import { run, type RunOverrides } from '../src/run.ts'
-import { setSkillsLockNoticeSink } from '../src/skills-lock.ts'
 import { removeStagingProject, stageManifestMembers } from '../src/staging.ts'
 import type { Writer } from '../src/ui.ts'
 import { lockfileOffSource, upstreamConfigFiles } from '../src/upstream-config.ts'
@@ -376,58 +375,5 @@ describe('upstreamConfigFiles', () => {
     expect(lockfileOffSource('{"key":"lockfile","value":false,"source":"global"}\n')).toBe('global')
     expect(lockfileOffSource('{"key":"lockfile","value":true,"source":"default"}\n')).toBeUndefined()
     expect(lockfileOffSource('not json')).toBeUndefined()
-  })
-})
-
-describe('lock restore after a spawn', () => {
-  it('a failed restore of a newer lock keeps the spawn result and warns that the lock stays changed', async () => {
-    const cwd = tmp('skill-set-restore-')
-    const notices: string[] = []
-    const detach = setSkillsLockNoticeSink((line) => notices.push(line))
-    const lockPath = join(cwd, 'skills-lock.json')
-    const original = `${JSON.stringify({ version: 3, skills: {} }, null, 2)}\n`
-    writeFileSync(lockPath, original)
-    const runner: CommandRunner = async () => {
-      writeFileSync(lockPath, 'changed by the spawn\n')
-      chmodSync(lockPath, 0o444)
-      return { ok: true, data: { exitCode: 0, stdout: 'spawn result', stderr: '' } }
-    }
-    try {
-      const result = await runUpstream(
-        { command: 'npx', args: ['-y', 'skills@1.11.0', 'add', 'owner/repo', '--skill', 'x', '--yes', '--json', '-p'], env: {} },
-        { cwd, runner, capture: true },
-      )
-      expect(result).toEqual({ ok: true, data: { exitCode: 0, stdout: 'spawn result', stderr: '' } })
-      expect(notices).toEqual([
-        'warning: the skills CLI changed skills-lock.json and skill-set could not put it back. Check that file, or restore it from version control.',
-      ])
-    } finally {
-      detach()
-      chmodSync(lockPath, 0o644)
-    }
-  })
-
-  it('the warning reaches the command output once, and the command still succeeds', async () => {
-    const cwd = tmp('skill-set-restore-cli-')
-    const lockPath = join(cwd, 'skills-lock.json')
-    const on = upstream({ value: true, source: 'default' })
-    await cli(cwd, on.runner, ['init', 'kit', 'hcjmartin/alpha-repo@alpha', 'hcjmartin/beta-repo@beta'])
-    writeFileSync(lockPath, `${JSON.stringify({ version: 3, skills: {} }, null, 2)}\n`)
-    const runner: CommandRunner = async (command, args, opts) => {
-      chmodSync(lockPath, 0o644)
-      const outcome = await on.runner(command, args, opts)
-      if (args[2] === 'add') {
-        writeFileSync(lockPath, `${JSON.stringify({ version: 3, skills: {}, changed: true })}\n`)
-        chmodSync(lockPath, 0o444)
-      }
-      return outcome
-    }
-    try {
-      const { code, err } = await cli(cwd, runner, ['install', 'kit'])
-      expect(code, err).toBe(0)
-      expect(err.split('could not put it back')).toHaveLength(2)
-    } finally {
-      chmodSync(lockPath, 0o644)
-    }
   })
 })

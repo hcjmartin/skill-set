@@ -5,6 +5,7 @@ import { LOCK_SUFFIX, serializeSetLock } from '../lock.ts'
 import { MANIFEST_SUFFIX, parseManifest, type Manifest } from '../manifest.ts'
 import { SETS_DIR, setPaths } from '../project.ts'
 import { buildAddInvocation, parseLocator } from '../resolver.ts'
+import { refuseNewerSkillsLock } from '../skills-lock.ts'
 import { localContentMismatches, removeStagingProject, reportLocalDrift, stageManifestMembers, type StagedManifest } from '../staging.ts'
 import { formatInvocation, plural, splitFlags, usageError, type CommandContext, type CommandResult } from './context.ts'
 
@@ -24,6 +25,9 @@ export async function cmdShare(args: string[], ctx: CommandContext): Promise<Com
   if (positionals.length === 1 && values.has('--manifest')) {
     return usageError('share takes either a set name or --manifest, not both', SHARE_USAGE)
   }
+
+  const supported = refuseNewerSkillsLock(ctx.cwd)
+  if (!supported.ok) return supported
 
   const input = await resolveInput(ctx, positionals[0], values.get('--manifest'))
   if (!input.ok) return input

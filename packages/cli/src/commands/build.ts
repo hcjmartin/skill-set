@@ -1,4 +1,5 @@
 import { listSetNames, loadLockIfPresent, loadManifest, writeIndex, writeSetPage } from '../project.ts'
+import { refuseNewerSkillsLock } from '../skills-lock.ts'
 import { lockSet } from './lock.ts'
 import { plural, splitFlags, usageError, type CommandContext, type CommandResult } from './context.ts'
 
@@ -18,6 +19,9 @@ export async function cmdBuild(args: string[], ctx: CommandContext): Promise<Com
     ctx.ui.out(ctx.ui.style('dim', 'Create one with "skill-set init <name>".'))
     return { ok: true, data: { sets: [], index: undefined } }
   }
+
+  const supported = refuseNewerSkillsLock(ctx.cwd)
+  if (!supported.ok) return supported
 
   const sets: Array<{ name: string; page: string; members: number; locked: boolean }> = []
   for (const name of names) {

@@ -5,6 +5,7 @@ import { afterAll, describe, expect, it } from 'vitest'
 import { parseSkillsLock } from '../src/lock.ts'
 import { ErrorCodes } from '../src/errors.ts'
 import {
+  buildAddInvocation,
   buildRemoveInvocation,
   buildUpdateInvocation,
   resolveMember,
@@ -167,7 +168,7 @@ describe.runIf(RUN)('upstream compatibility (RUN_COMPAT=1)', () => {
   )
 
   it(
-    'a newer (version 3) lock: the member installs with --no-lockfile and the file bytes are unchanged',
+    'a newer (version 3) lock: skill-set stops without spawning, and the pinned upstream refuses it too',
     async () => {
       const { cwd, source } = fixture('probe-skill')
       const original = `${JSON.stringify({ version: 3, skills: { other: { source: 'a/b', sourceType: 'github', computedHash: 'x' } } }, null, 2)}\n`
@@ -175,10 +176,13 @@ describe.runIf(RUN)('upstream compatibility (RUN_COMPAT=1)', () => {
       const invocations: SkillsInvocation[] = []
 
       const result = await resolveMember(source('probe-skill'), { cwd, onInvocation: (i) => invocations.push(i) })
-      expect(result.ok, result.ok ? '' : result.error.message).toBe(true)
-      expect(existsSync(join(cwd, SKILLS_DIR, 'probe-skill', 'SKILL.md'))).toBe(true)
+      expect(result).toMatchObject({ ok: false, error: { code: ErrorCodes.LOCK_VERSION, data: { found: 3 } } })
+      expect(invocations).toEqual([])
+
+      const { command, args, env } = buildAddInvocation(source('probe-skill'))
+      const direct = await runCommand(command, args, { cwd, env, capture: true })
+      expect(direct.ok && direct.data.exitCode).not.toBe(0)
       expect(lockText(cwd)).toBe(original)
-      expect(invocations.at(-1)!.args).toContain('--no-lockfile')
     },
     TIMEOUT,
   )

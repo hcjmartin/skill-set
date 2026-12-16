@@ -5,6 +5,7 @@ import type { Manifest } from '../manifest.ts'
 import { LOCK_SUFFIX } from '../lock.ts'
 import { loadManifest, SETS_DIR, setPaths } from '../project.ts'
 import { locateMember } from '../resolver.ts'
+import { refuseNewerSkillsLock } from '../skills-lock.ts'
 import { plural, splitFlags, usageError, type CommandContext, type CommandResult } from './context.ts'
 
 export const LOCK_USAGE = 'skill-set lock <set>'
@@ -14,6 +15,9 @@ export async function cmdLock(args: string[], ctx: CommandContext): Promise<Comm
   if (!split.ok) return split
   const [name, ...extra] = split.data.positionals
   if (name === undefined || extra.length > 0) return usageError('lock takes exactly one set name', LOCK_USAGE)
+
+  const supported = refuseNewerSkillsLock(ctx.cwd)
+  if (!supported.ok) return supported
 
   const manifest = loadManifest(ctx.cwd, name)
   if (!manifest.ok) return manifest

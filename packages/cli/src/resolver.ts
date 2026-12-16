@@ -5,7 +5,7 @@ import { ErrorCodes, SkillSetError, type Result } from './errors.ts'
 import { specFolderHash } from './hash.ts'
 import { NAME_PATTERN } from './manifest.ts'
 import { findLockKey, installedSkillName, isVersionPin } from './skill-name.ts'
-import { guardSkillsLock, isWritableSkillsLock, noticeSkillsLockNotRestored, readProjectSkillsLock, SKILLS_LOCK_FILE } from './skills-lock.ts'
+import { readProjectSkillsLock, refuseNewerSkillsLock, SKILLS_LOCK_FILE } from './skills-lock.ts'
 import { runCommand, type SpawnOptions, type SpawnOutcome } from './spawn.ts'
 import { stripTerminalSequences } from './terminal-text.ts'
 import {
@@ -305,7 +305,6 @@ function dropSkillsLockEntry(cwd: string, skill: string): void {
   if (!existsSync(path)) return
   try {
     const raw = JSON.parse(readFileSync(path, 'utf8')) as { skills?: Record<string, unknown> }
-    if (!isWritableSkillsLock(raw)) return
     if (typeof raw.skills !== 'object' || raw.skills === null || !(skill in raw.skills)) return
     delete raw.skills[skill]
     writeFileSync(path, `${JSON.stringify(raw, null, 2)}\n`)
@@ -329,7 +328,7 @@ export function locateMember(locator: string, opts: { cwd: string }): Result<Res
   if (locator.trim() === '') {
     return fail(ErrorCodes.RESOLVE_FAILED, "A member skill locator must be a non-empty string")
   }
-  const lock = readLockSkills(opts.cwd)
+  const lock = readProjectSkillsLock(opts.cwd)
   if (!lock.ok) return lock
 
   const parsed = parseLocator(locator)
@@ -393,7 +392,7 @@ export type CommandRunner = (
   opts?: SpawnOptions,
 ) => Promise<Result<SpawnOutcome>>
 
-/** Every upstream spawn goes through here: the override target is checked, then the pinned CLI runs. */
+/** Every upstream spawn goes through here: the override target and the project lock version are checked, then the pinned CLI runs. */
 export async function runUpstream(
   invocation: SkillsInvocation,
   opts: {
@@ -406,30 +405,17 @@ export async function runUpstream(
 ): Promise<Result<SpawnOutcome>> {
   const target = skillsUpstream.check()
   if (!target.ok) return target
-  const guard = guardSkillsLock(opts.cwd)
-  let own = invocation.args
+  // Commands check this up front; a lock can still be replaced while a prompt waits.
+  const supported = refuseNewerSkillsLock(opts.cwd)
+  if (!supported.ok) return supported
   const verb = invocation.args[skillsUpstream.command().prefix.length]
-  if (guard.newer !== undefined) {
-    // The pinned upstream refuses a lock version it does not know. Add can skip the lock; update and remove cannot.
-    if (verb !== 'add') return newerLockRefusal(verb ?? 'run', guard.newer)
-    own = [...own, '--no-lockfile']
-  }
-  const args = opts.extraArgs === undefined || opts.extraArgs.length === 0 ? own : [...own, ...opts.extraArgs]
+  const args = opts.extraArgs === undefined || opts.extraArgs.length === 0 ? invocation.args : [...invocation.args, ...opts.extraArgs]
   if (((verb === 'add' && !args.includes('--list')) || verb === 'remove') && !skipsLockfileCheck(args)) {
     const off = await lockfileOff(opts.cwd, opts.runner)
     if (off !== undefined) return { ok: false, error: off }
   }
   opts.onInvocation?.({ ...invocation, args })
-  try {
-    return await (opts.runner ?? runCommand)(invocation.command, args, { cwd: opts.cwd, env: invocation.env, capture: opts.capture })
-  } finally {
-    try {
-      guard.restore()
-    } catch {
-      // Keep the upstream result or original error; only warn that the lock stays changed.
-      noticeSkillsLockNotRestored()
-    }
-  }
+  return (opts.runner ?? runCommand)(invocation.command, args, { cwd: opts.cwd, env: invocation.env, capture: opts.capture })
 }
 
 const lockfileChecks = new Map<string, string | undefined>()
@@ -465,17 +451,6 @@ async function lockfileOff(cwd: string, runner: CommandRunner | undefined): Prom
   return source === undefined ? undefined : lockfileOffError(source, files)
 }
 
-function newerLockRefusal(verb: string, version: number): Result<never> {
-  return fail(
-    ErrorCodes.LOCK_VERSION,
-    `Cannot ${verb} skills while ${SKILLS_LOCK_FILE} is version ${version}: the skills CLI this skill-set runs (skills@${SKILLS_PIN}) reads versions 1 and 2 only`,
-    {
-      hint: 'Update skill-set to the latest release, or use the newer skills CLI that wrote the file. Nothing was changed.',
-      data: { version, pin: SKILLS_PIN },
-    },
-  )
-}
-
 export interface Resolver {
   resolve(locator: string, opts: { cwd: string }): Promise<Result<ResolvedMember>>
 }
@@ -506,15 +481,8 @@ export async function resolveMember(
     return { ok: false, error: reservedNameError([locator]) }
   }
 
-  const project = readProjectSkillsLock(opts.cwd)
-  if (!project.ok) return project
-  const existingLock: Result<LockSkills> = { ok: true, data: project.data.skills }
-  // A newer lock is left unwritten, so a fresh install leaves no entry to read back.
-  const lockReadOnly = !project.data.writable
-  if (lockReadOnly && wellKnownLockSource(locator) !== undefined) {
-    // TEMPORARY (SKI-113, until SKI-139): the well-known path reads back the lock entry upstream writes.
-    return newerLockRefusal('install website', project.data.version!)
-  }
+  const existingLock = readProjectSkillsLock(opts.cwd)
+  if (!existingLock.ok) return existingLock
 
   // An explicit @skill already narrows the upstream selection to one. For an unnamed
   // locator, use the pinned CLI's documented --list mode before the mutating add spawn.
@@ -552,7 +520,7 @@ export async function resolveMember(
         },
       )
     }
-    after = readLockSkills(opts.cwd)
+    after = readProjectSkillsLock(opts.cwd)
     if (!after.ok) return after
     const picked = pickWellKnownInstall(locator, wellKnown, parsed.skill, existingLock.data, after.data)
     if (!picked.ok) return picked
@@ -562,7 +530,7 @@ export async function resolveMember(
     if (!resolved.ok) return resolved
     skillName = resolved.data.name
     security = resolved.data.security
-    after = readLockSkills(opts.cwd)
+    after = readProjectSkillsLock(opts.cwd)
     if (!after.ok) return after
   }
 
@@ -576,7 +544,7 @@ export async function resolveMember(
   }
 
   const entry = lockKey === undefined ? undefined : after.data[lockKey]
-  if ((lockKey === undefined || entry === undefined) && !lockReadOnly) {
+  if (lockKey === undefined || entry === undefined) {
     return fail(
       ErrorCodes.RESOLVE_NO_LOCK_ENTRY,
       `${JSON.stringify(locator)} did not record skill ${JSON.stringify(skillName)} in ${SKILLS_LOCK_FILE}`,
@@ -593,8 +561,6 @@ export async function resolveMember(
     )
   }
 
-  // Without an entry (a newer, read-only lock) the locator's own pin is the ref.
-  const ref = entry === undefined ? parsed.ref : entry.ref
   // The upstream lock's computedHash is opaque here: for GitHub blob installs it is a
   // server-side snapshot hash no local bytes can reproduce (verified empirically; see
   // test/compat.test.ts). Our set-lock records the spec §6 hash of the installed folder instead.
@@ -602,10 +568,10 @@ export async function resolveMember(
     ok: true,
     data: {
       skill: installed,
-      ...(entry === undefined ? {} : { lockKey }),
+      lockKey,
       computedHash: specFolderHash(folder),
-      ...(entry?.sourceType === undefined ? {} : { sourceType: entry.sourceType }),
-      ...(ref === undefined ? {} : { ref }),
+      ...(entry.sourceType === undefined ? {} : { sourceType: entry.sourceType }),
+      ...(entry.ref === undefined ? {} : { ref: entry.ref }),
       ...(security === undefined ? {} : { security }),
     },
   }
@@ -738,11 +704,6 @@ type LockSkills = Record<
   string,
   { source: string; computedHash: string; sourceType?: string; ref?: string }
 >
-
-function readLockSkills(cwd: string): Result<LockSkills> {
-  const lock = readProjectSkillsLock(cwd)
-  return lock.ok ? { ok: true, data: lock.data.skills } : lock
-}
 
 function fail(
   code: (typeof ErrorCodes)[keyof typeof ErrorCodes],

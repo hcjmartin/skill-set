@@ -5,7 +5,7 @@ import { createSetLock, LOCK_SUFFIX, parseSetLock, serializeSetLock, type SetLoc
 import { MANIFEST_SUFFIX, NAME_PATTERN, parseManifest, type Manifest } from '../manifest.ts'
 import { loadLockIfPresent, SETS_DIR, setPaths, writeIndex, writeSetPage } from '../project.ts'
 import { checkLockfileOn, parseLocator, reservedMembers, reservedNameError, SKILLS_DIR, skillsUpstream } from '../resolver.ts'
-import { isWritableSkillsLock } from '../skills-lock.ts'
+import { refuseNewerSkillsLock } from '../skills-lock.ts'
 import { localContentMismatches, removeStagingProject, reportLocalDrift, stageManifestMembers } from '../staging.ts'
 import { CONFIG_DIR_ENV, emptyTrustStore, findTrustedSource, isGithubHost, isTrustedSource, loadTrustStore, sourceScope, trustStorePath, urlOwner, type TrustStore } from '../trust.ts'
 import { installSet } from './install.ts'
@@ -153,6 +153,9 @@ export async function cmdAdd(args: string[], ctx: CommandContext): Promise<Comma
   const pin = resolvePinnedHash(expanded, split.data.values.get('--hash'))
   if (!pin.ok) return pin
   const { source, hash } = pin.data
+
+  const supported = refuseNewerSkillsLock(ctx.cwd)
+  if (!supported.ok) return supported
 
   // A misconfigured upstream override fails here, before any fetch or write.
   const upstream = skillsUpstream.check()
@@ -595,7 +598,6 @@ function dropSkillsLockEntries(cwd: string, skills: readonly string[]): void {
   if (!existsSync(path)) return
   try {
     const raw = JSON.parse(readFileSync(path, 'utf8')) as { skills?: Record<string, unknown> }
-    if (!isWritableSkillsLock(raw)) return
     if (typeof raw.skills !== 'object' || raw.skills === null) return
     for (const skill of skills) delete raw.skills[skill]
     writeFileSync(path, `${JSON.stringify(raw, null, 2)}\n`)

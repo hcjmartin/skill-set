@@ -70,6 +70,8 @@ export async function cmdShare(args: string[], ctx: CommandContext): Promise<Com
     return { ok: true, data: { name, dryRun: true, output: displayPath(ctx.cwd, output.data), members: manifest.skills.length } }
   }
 
+  const beforeStaging = refuseNewerSkillsLock(ctx.cwd)
+  if (!beforeStaging.ok) return beforeStaging
   const staged = await stageManifestMembers(manifest, {
     cwd: ctx.cwd,
     runner: ctx.runner,
@@ -89,6 +91,8 @@ export async function cmdShare(args: string[], ctx: CommandContext): Promise<Com
   }
 
   try {
+    const beforeWrite = refuseNewerSkillsLock(ctx.cwd)
+    if (!beforeWrite.ok) return beforeWrite
     mkdirSync(output.data, { recursive: true })
     const manifestPath = join(output.data, `${name}${MANIFEST_SUFFIX}`)
     const lockPath = join(output.data, `${name}${LOCK_SUFFIX}`)

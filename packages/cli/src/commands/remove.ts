@@ -157,6 +157,9 @@ export async function cmdRemove(args: string[], ctx: CommandContext): Promise<Co
     for (const m of removing) ctx.ui.progress({ event: 'member:done', ...m })
   }
 
+  const current = refuseNewerSkillsLock(ctx.cwd, removeSkills ? 'The set was kept. Skill cleanup may have completed.' : undefined)
+  if (!current.ok) return current
+
   // Only after all selected cleanup succeeds may the set artifacts and index be mutated.
   const paths = setPaths(ctx.cwd, name)
   rmSync(paths.manifest, { force: true })

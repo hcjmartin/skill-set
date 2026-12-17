@@ -15,9 +15,6 @@ export interface UpstreamConfigFiles {
   file: string | undefined
 }
 
-/** The project config file names upstream reads from the project directory. */
-export const PROJECT_CONFIG_FILES = ['skills.config.yaml', 'skills.config.yml'] as const
-
 export function upstreamConfigFiles(cwd: string, env: NodeJS.ProcessEnv = process.env): UpstreamConfigFiles {
   const none = { global: undefined, local: undefined, file: undefined }
   const noConfig = env.SKILLS_NO_CONFIG?.trim().toLowerCase()

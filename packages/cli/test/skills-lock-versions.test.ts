@@ -9,7 +9,11 @@ import { setPaths } from '../src/project.ts'
 import { buildAddInvocation, buildListInvocation, buildRemoveInvocation, buildUpdateInvocation, runUpstream, SKILLS_DIR, type CommandRunner } from '../src/resolver.ts'
 import { run } from '../src/run.ts'
 import { installedSkillName } from '../src/skill-name.ts'
-import type { Writer } from '../src/ui.ts'
+import { cmdAdd } from '../src/commands/add.ts'
+import { cmdInit } from '../src/commands/init.ts'
+import { cmdShare } from '../src/commands/share.ts'
+import { cmdRemove } from '../src/commands/remove.ts'
+import { createUi, type Writer } from '../src/ui.ts'
 
 vi.mock('node:fs', async (importOriginal) => {
   const fs = await importOriginal<typeof import('node:fs')>()
@@ -281,6 +285,56 @@ describe('a skills-lock.json newer than skill-set supports', () => {
     expect(error.message).toContain('Nothing was changed')
     expect(error.hint).toContain('Update skill-set')
     expect(up.calls).toEqual([])
+    expect(snapshot(cwd)).toEqual(before)
+  })
+
+  const refusal = { ok: false, error: { code: ErrorCodes.LOCK_VERSION, data: { found: 3, supported: [1, 2] } } }
+
+  it.each(['add', 'init', 'share', 'remove set only', 'remove with skills'] as const)('stops %s when the lock changes during confirmation', async (action) => {
+    const { cwd, up } = await installed()
+    writeFileSync(lockPath(cwd), JSON.stringify({ version: 2, skills: { alpha: {
+      source: 'hcjmartin/alpha-repo', sourceType: 'github', computedHash: 'a'.repeat(64),
+    } } }))
+    const before = snapshot(cwd)
+    const ui = createUi({ yes: false, json: true })
+    let prompts = 0
+    ui.confirm = async () => {
+      prompts++
+      if (!action.startsWith('remove') || prompts === 2) writeFileSync(lockPath(cwd), v3)
+      return { ok: true, data: prompts === 1 || action === 'remove with skills' }
+    }
+    const ctx = { cwd, ui, runner: up.runner, passthrough: [], dryRun: false }
+    const commands = {
+      add: () => cmdAdd([join(cwd, 'other.skill-set.json')], ctx),
+      init: () => cmdInit(['fresh', 'a/b@beta'], ctx),
+      share: () => cmdShare(['kit'], ctx),
+      'remove set only': () => cmdRemove(['kit'], ctx),
+      'remove with skills': () => cmdRemove(['kit'], ctx),
+    }
+    const result = await commands[action]()
+    expect(result).toMatchObject(refusal)
+    expect(up.calls).toEqual([])
+    expect(snapshot(cwd)).toEqual({ ...before, [lockPath(cwd)]: Buffer.from(v3).toString('base64') })
+  })
+
+  it('leaves the newer project lock and installed files intact when staged verification fails', async () => {
+    const cwd = project()
+    const up = upstream('1.11.0')
+    writeSkill(cwd, 'alpha')
+    const source = join(cwd, 'kit.skill-set.json')
+    writeFileSync(source, JSON.stringify({ name: 'kit', version: '1.0.0', skills: ['a/repo@alpha', 'b/repo@beta'] }))
+    const replacement = JSON.stringify({ version: 3, skills: { beta: { future: true } } })
+    let before: Record<string, string> | undefined
+    const runner: CommandRunner = async (command, args, opts) => {
+      if (opts?.cwd === cwd) return up.runner(command, args, opts)
+      writeFileSync(lockPath(cwd), replacement)
+      before = snapshot(cwd)
+      return { ok: true, data: { exitCode: 1, stdout: '', stderr: 'staging failed' } }
+    }
+    const result = await cli(cwd, { runner, calls: up.calls }, ['--json', '--yes', 'add', source, '--hash', 'sha256:' + '0'.repeat(64)])
+    expect(JSON.parse(result.out)).toMatchObject(refusal)
+    expect(result.out).not.toContain('Nothing was changed')
+    expect(existsSync(folderOf(cwd, 'beta'))).toBe(true)
     expect(snapshot(cwd)).toEqual(before)
   })
 

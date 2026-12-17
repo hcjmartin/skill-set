@@ -5,7 +5,7 @@ import { ErrorCodes, SkillSetError, type Result } from './errors.ts'
 import { specFolderHash } from './hash.ts'
 import { NAME_PATTERN } from './manifest.ts'
 import { findLockKey, installedSkillName, isVersionPin } from './skill-name.ts'
-import { readProjectSkillsLock, refuseNewerSkillsLock, SKILLS_LOCK_FILE } from './skills-lock.ts'
+import { dropSkillsLockEntries, readProjectSkillsLock, refuseNewerSkillsLock, SKILLS_LOCK_FILE } from './skills-lock.ts'
 import { runCommand, type SpawnOptions, type SpawnOutcome } from './spawn.ts'
 import { stripTerminalSequences } from './terminal-text.ts'
 import {
@@ -299,20 +299,6 @@ export function restoreSetsDir(cwd: string, snapshot: SetsDirSnapshot): boolean 
   return true
 }
 
-/** Drops the entry the upstream lock recorded for a refused reserved-name install. */
-function dropSkillsLockEntry(cwd: string, skill: string): void {
-  const path = join(cwd, SKILLS_LOCK_FILE)
-  if (!existsSync(path)) return
-  try {
-    const raw = JSON.parse(readFileSync(path, 'utf8')) as { skills?: Record<string, unknown> }
-    if (typeof raw.skills !== 'object' || raw.skills === null || !(skill in raw.skills)) return
-    delete raw.skills[skill]
-    writeFileSync(path, `${JSON.stringify(raw, null, 2)}\n`)
-  } catch {
-    // An unreadable upstream lock is left as found; the folder itself was already restored.
-  }
-}
-
 export interface ResolvedMember {
   /** The installed folder name under the skills dir */
   skill: string
@@ -412,6 +398,8 @@ export async function runUpstream(
   const args = opts.extraArgs === undefined || opts.extraArgs.length === 0 ? invocation.args : [...invocation.args, ...opts.extraArgs]
   if (((verb === 'add' && !args.includes('--list')) || verb === 'remove') && !skipsLockfileCheck(args)) {
     const off = await lockfileOff(opts.cwd, opts.runner)
+    const current = refuseNewerSkillsLock(opts.cwd)
+    if (!current.ok) return current
     if (off !== undefined) return { ok: false, error: off }
   }
   opts.onInvocation?.({ ...invocation, args })
@@ -422,8 +410,13 @@ const lockfileChecks = new Map<string, string | undefined>()
 
 /** Refuses up front when the user's skills config turns the lockfile off; runUpstream checks again per spawn, from cache. */
 export async function checkLockfileOn(cwd: string, runner?: CommandRunner, extraArgs: readonly string[] = []): Promise<Result<void>> {
-  const off = skipsLockfileCheck(extraArgs) ? undefined : await lockfileOff(cwd, runner)
-  return off === undefined ? { ok: true, data: undefined } : { ok: false, error: off }
+  const supported = refuseNewerSkillsLock(cwd)
+  if (!supported.ok) return supported
+  if (skipsLockfileCheck(extraArgs)) return supported
+  const off = await lockfileOff(cwd, runner)
+  const current = refuseNewerSkillsLock(cwd)
+  if (!current.ok) return current
+  return off === undefined ? current : { ok: false, error: off }
 }
 
 /** Upstream reads no config with --no-config, and --no-lockfile leaves the lock alone whatever the config says. */
@@ -539,7 +532,8 @@ export async function resolveMember(
   const lockKey = findLockKey(Object.keys(after.data), skillName)
   const installed = installedSkillName(skillName)
   if (installed === RESERVED_SKILL_NAME) {
-    dropSkillsLockEntry(opts.cwd, lockKey ?? skillName)
+    const cleanup = dropSkillsLockEntries(opts.cwd, [lockKey ?? skillName])
+    if (!cleanup.ok) return cleanup
     return { ok: false, error: reservedNameError([locator], true) }
   }
 

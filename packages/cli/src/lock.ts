@@ -162,10 +162,10 @@ export function isNewerSkillsLockVersion(version: unknown): version is number {
   return typeof version === 'number' && version > MAX_SKILLS_LOCK_VERSION
 }
 
-export function newerSkillsLockError(version: number, context: string): SkillSetError {
+export function newerSkillsLockError(version: number, context: string, outcome = 'Nothing was changed.'): SkillSetError {
   return new SkillSetError(
     ErrorCodes.LOCK_VERSION,
-    `${context} is version ${version}, but this skill-set supports versions up to ${MAX_SKILLS_LOCK_VERSION}. Nothing was changed.`,
+    `${context} is version ${version}, but this skill-set supports versions up to ${MAX_SKILLS_LOCK_VERSION}. ${outcome}`,
     {
       hint: 'Update skill-set to the latest release, then run the command again.',
       data: { found: version, supported: SKILLS_LOCK_VERSIONS },

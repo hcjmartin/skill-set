@@ -51,13 +51,11 @@ export async function cmdInit(args: string[], ctx: CommandContext): Promise<Comm
     return { ok: true, data: { name, dryRun: true, manifest: relative, members: locators.length } }
   }
 
-  // init itself never uses skills-lock.json, but the install it offers does. On a lock that install
-  // must refuse, ask first, so an accepted offer stops before the manifest is written.
-  const supported = refuseNewerSkillsLock(ctx.cwd)
-  if (!supported.ok) {
-    const wanted = await offerInstall(ctx)
-    if (!wanted.ok) return wanted
-    if (wanted.data) return supported
+  const proceed = await offerInstall(ctx)
+  if (!proceed.ok) return proceed
+  if (proceed.data) {
+    const supported = refuseNewerSkillsLock(ctx.cwd)
+    if (!supported.ok) return supported
   }
 
   mkdirSync(paths.dir, { recursive: true })
@@ -66,8 +64,6 @@ export async function cmdInit(args: string[], ctx: CommandContext): Promise<Comm
   ctx.ui.out(`${ctx.ui.style('green', '✓')} Created skill-set ${JSON.stringify(name)} — ${relative} (${plural(locators.length, 'skill')})`)
   ctx.ui.progress({ event: 'set:written', path: relative })
 
-  const proceed = supported.ok ? await offerInstall(ctx) : { ok: true as const, data: false }
-  if (!proceed.ok) return proceed
   if (proceed.data) {
     const install = await installSet(ctx, name)
     if (!install.ok) return install

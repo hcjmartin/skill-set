@@ -1,10 +1,10 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { ErrorCodes } from '../src/errors.ts'
 import { SETS_DIR } from '../src/project.ts'
-import { runUpstream, SKILLS_DIR, type CommandRunner, type SkillsInvocation } from '../src/resolver.ts'
+import { buildRemoveInvocation, runUpstream, SKILLS_DIR, type CommandRunner, type SkillsInvocation } from '../src/resolver.ts'
 import { run, type RunOverrides } from '../src/run.ts'
 import { removeStagingProject, stageManifestMembers } from '../src/staging.ts'
 import type { Writer } from '../src/ui.ts'
@@ -256,6 +256,65 @@ describe('the lockfile check', () => {
 
 describe('a project config that turns the lockfile back on', () => {
   const manifest = { name: 'kit', version: '1.0.0', description: 'A set.', skills: ['hcjmartin/alpha-repo@alpha'] }
+
+  it('checks the lock again after the config query before running remove', async () => {
+    const cwd = tmp('skill-set-config-race-')
+    writeFileSync(join(cwd, 'skills.config.yaml'), 'lockfile: true\n')
+    const up = upstream({ value: true, source: 'local' })
+    const runner: CommandRunner = async (command, args, opts) => {
+      const answer = await up.runner(command, args, opts)
+      writeFileSync(join(cwd, 'skills-lock.json'), '{"version":3,"skills":{}}')
+      return answer
+    }
+    const result = await runUpstream(buildRemoveInvocation(['alpha']), { cwd, runner, capture: true })
+    expect(result).toMatchObject({ ok: false, error: { code: ErrorCodes.LOCK_VERSION, data: { found: 3, supported: [1, 2] } } })
+    expect(up.verbs()).toEqual(['config'])
+  })
+
+  it.each(['flag', 'environment', 'explicit file', 'preferred extension'])('ignores unused config during staging (%s)', async (mode) => {
+    const cwd = tmp('skill-set-config-selection-')
+    // A directory reliably fails copyFileSync even when the tests run as root.
+    mkdirSync(join(cwd, 'skills.config.yml'))
+    const target = join(cwd, 'settings.yaml')
+    writeFileSync(target, 'lockfile: true\n')
+    if (mode === 'preferred extension') symlinkSync(target, join(cwd, 'skills.config.yaml'))
+    if (mode === 'environment') process.env.SKILLS_NO_CONFIG = '1'
+    if (mode === 'explicit file') process.env.SKILLS_CONFIG = target
+    const extraArgs = mode === 'flag' ? ['--no-config'] : []
+    const up = upstreamFromFiles()
+    const staged = await stageManifestMembers(manifest, { cwd, runner: up.runner, extraArgs, label: 'share' })
+    expect(staged.ok).toBe(true)
+    if (!staged.ok) return
+    try {
+      expect(existsSync(join(staged.data.staging, 'skills.config.yml'))).toBe(false)
+      if (mode === 'preferred extension') {
+        const copy = join(staged.data.staging, 'skills.config.yaml')
+        expect(readFileSync(copy, 'utf8')).toBe('lockfile: true\n')
+        writeFileSync(copy, 'lockfile: false\n')
+        expect(readFileSync(target, 'utf8')).toBe('lockfile: true\n')
+      }
+    } finally {
+      removeStagingProject(cwd, staged.data.staging)
+    }
+  })
+
+  it('resolves an explicit relative config from the original project for both staged commands', async () => {
+    const cwd = tmp('skill-set-relative-config-')
+    process.env.SKILLS_CONFIG = 'settings.yaml'
+    const target = join(cwd, 'settings.yaml')
+    writeFileSync(target, 'lockfile: true\n')
+    const up = upstream({ value: true, source: 'file' })
+    const paths: Array<string | undefined> = []
+    const runner: CommandRunner = async (command, args, opts) => {
+      paths.push(opts?.env?.SKILLS_CONFIG)
+      return up.runner(command, args, opts)
+    }
+    const staged = await stageManifestMembers(manifest, { cwd, runner, label: 'share' })
+    if (staged.ok) removeStagingProject(cwd, staged.data.staging)
+    expect(staged.ok).toBe(true)
+    expect(up.verbs()).toEqual(['config', 'add'])
+    expect(paths).toEqual([target, target])
+  })
 
   it.each(['skills.config.yaml', 'skills.config.yml'])('staging reads the project %s over a global lockfile: false', async (name) => {
     const globalPath = writeGlobalConfig('lockfile: false\n')

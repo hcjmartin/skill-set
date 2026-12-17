@@ -22,6 +22,7 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
       - run: pnpm --filter @skill-set/cli exec vitest run test/compat.test.ts
         env:
           RUN_COMPAT: '1'

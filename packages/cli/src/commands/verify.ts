@@ -6,6 +6,7 @@ import { LOCK_SUFFIX, type SetLock } from '../lock.ts'
 import type { Manifest } from '../manifest.ts'
 import { listSetNames, loadLockIfPresent, loadManifest } from '../project.ts'
 import { locateMember, SKILLS_DIR } from '../resolver.ts'
+import { refuseNewerSkillsLock } from '../skills-lock.ts'
 import { plural, splitFlags, usageError, type CommandContext, type CommandResult } from './context.ts'
 
 export const VERIFY_USAGE = 'skill-set verify [<set>] [--frozen]'
@@ -24,6 +25,9 @@ export async function cmdVerify(args: string[], ctx: CommandContext): Promise<Co
     ctx.ui.out(ctx.ui.style('dim', 'Create one with "skill-set init <name>".'))
     return { ok: true, data: { sets: [] } }
   }
+
+  const supported = refuseNewerSkillsLock(ctx.cwd)
+  if (!supported.ok) return supported
 
   ctx.ui.out(
     single

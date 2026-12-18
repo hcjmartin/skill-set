@@ -5,7 +5,7 @@ import { createSetLock, LOCK_SUFFIX, parseSetLock, serializeSetLock, type SetLoc
 import { MANIFEST_SUFFIX, NAME_PATTERN, parseManifest, type Manifest } from '../manifest.ts'
 import { loadLockIfPresent, SETS_DIR, setPaths, writeIndex, writeSetPage } from '../project.ts'
 import { checkLockfileOn, parseLocator, reservedMembers, reservedNameError, SKILLS_DIR, skillsUpstream } from '../resolver.ts'
-import { isWritableSkillsLock } from '../skills-lock.ts'
+import { dropSkillsLockEntries, refuseNewerSkillsLock } from '../skills-lock.ts'
 import { localContentMismatches, removeStagingProject, reportLocalDrift, stageManifestMembers } from '../staging.ts'
 import { CONFIG_DIR_ENV, emptyTrustStore, findTrustedSource, isGithubHost, isTrustedSource, loadTrustStore, sourceScope, trustStorePath, urlOwner, type TrustStore } from '../trust.ts'
 import { installSet } from './install.ts'
@@ -153,6 +153,9 @@ export async function cmdAdd(args: string[], ctx: CommandContext): Promise<Comma
   const pin = resolvePinnedHash(expanded, split.data.values.get('--hash'))
   if (!pin.ok) return pin
   const { source, hash } = pin.data
+
+  const supported = refuseNewerSkillsLock(ctx.cwd)
+  if (!supported.ok) return supported
 
   // A misconfigured upstream override fails here, before any fetch or write.
   const upstream = skillsUpstream.check()
@@ -327,7 +330,7 @@ export async function cmdAdd(args: string[], ctx: CommandContext): Promise<Comma
   }
 
   // Before anything is written, so a refusal leaves no set without its skills.
-  const lockfileOn = await checkLockfileOn(ctx.cwd, ctx.runner)
+  const lockfileOn = await checkLockfileOn(ctx.cwd, ctx.runner, ctx.passthrough)
   if (!lockfileOn.ok) return lockfileOn
 
   const confirmed = await ctx.ui.confirm(`Add ${JSON.stringify(name)} and install skills?`)
@@ -336,6 +339,9 @@ export async function cmdAdd(args: string[], ctx: CommandContext): Promise<Comma
     ctx.ui.out('Aborted — nothing written.')
     return { ok: true, data: { name, added: false } }
   }
+
+  const current = refuseNewerSkillsLock(ctx.cwd)
+  if (!current.ok) return current
 
   // Written verbatim: the fetched bytes are what validated, so they are what lands (spec §3).
   mkdirSync(paths.dir, { recursive: true })
@@ -433,6 +439,7 @@ async function verifyReceipt(
 
   if (evaluation.lines.length > 0) {
     const removed = rollbackAdd(ctx.cwd, name, preFolders)
+    if (!removed.ok) return removed
     return {
       ok: false,
       error: new SkillSetError(
@@ -440,12 +447,14 @@ async function verifyReceipt(
         `${mismatchMessage(sidecar)} ${plural(evaluation.lines.length, 'mismatch')}:\n  - ${evaluation.lines.join('\n  - ')}\nNothing was kept: the set files were removed.`,
         {
           hint: 'The source content may have changed since the share was published. Re-check the link with the set author before retrying.',
-          data: { name, verifiedAgainst: evaluation.verifiedAgainst, mismatches: evaluation.mismatches, removedSkills: removed },
+          data: { name, verifiedAgainst: evaluation.verifiedAgainst, mismatches: evaluation.mismatches, removedSkills: removed.data },
         },
       ),
     }
   }
 
+  const current = refuseNewerSkillsLock(ctx.cwd, 'Verification stopped. Installed files may remain.')
+  if (!current.ok) return current
   const localMismatches = stagedMembers.length === 0 ? [] : localContentMismatches(ctx.cwd, manifest, finalLock)
   reportLocalDrift(ctx.ui, localMismatches, {
     source: 'the verified remote content for this set',
@@ -532,6 +541,7 @@ function verificationCouldNotRun(
   reason: string,
 ): Result<never> {
   const removed = rollbackAdd(ctx.cwd, name, preFolders)
+  if (!removed.ok) return removed
   const stagingFailure = cause.code === ErrorCodes.INSTALL_FAILED ? cause : undefined
   const explanation = stagingFailure === undefined ? reason + '.' : `${reason}.\n${stagingFailure.message}`
   return {
@@ -541,7 +551,7 @@ function verificationCouldNotRun(
       `The skill set ${JSON.stringify(name)} could not be verified — ${explanation}\nNothing was kept: the set files were removed.`,
       {
         hint: stagingFailure?.hint ?? 'Fix the remote skill locators and try again.',
-        data: { name, cause: { code: cause.code, message: cause.message, data: stagingFailure?.data }, removedSkills: removed },
+        data: { name, cause: { code: cause.code, message: cause.message, data: stagingFailure?.data }, removedSkills: removed.data },
       },
     ),
   }
@@ -558,22 +568,18 @@ function mismatchMessage(sidecar: { lock: SetLock; text: string } | undefined): 
  * entries, and the set's own files. Direct file operations on purpose — a rollback must not
  * depend on a network-fetched CLI succeeding. Returns the removed skill folder names.
  */
-function rollbackAdd(cwd: string, name: string, preFolders: ReadonlySet<string>): string[] {
-  const removed: string[] = []
-  for (const folder of listSkillFolders(cwd)) {
-    if (preFolders.has(folder)) continue
-    rmSync(join(cwd, SKILLS_DIR, folder), { recursive: true, force: true })
-    removed.push(folder)
-  }
-  removed.sort()
-  dropSkillsLockEntries(cwd, removed)
+function rollbackAdd(cwd: string, name: string, preFolders: ReadonlySet<string>): Result<string[]> {
+  const removed = [...listSkillFolders(cwd)].filter((folder) => !preFolders.has(folder)).sort()
+  const cleanup = dropSkillsLockEntries(cwd, removed)
+  if (!cleanup.ok) return cleanup
+  for (const folder of removed) rmSync(join(cwd, SKILLS_DIR, folder), { recursive: true, force: true })
   const paths = setPaths(cwd, name)
   rmSync(paths.manifest, { force: true })
   rmSync(paths.lock, { force: true })
   rmSync(paths.page, { force: true })
   if (existsSync(paths.dir) && readdirSync(paths.dir).length === 0) rmSync(paths.dir, { recursive: true, force: true })
   writeIndex(cwd)
-  return removed
+  return { ok: true, data: removed }
 }
 
 /** Installed skill folder names; the sets directory lives inside the skills dir and is never a skill. */
@@ -586,22 +592,6 @@ function listSkillFolders(cwd: string): Set<string> {
       .filter((d) => d.isDirectory() && d.name !== setsFolder)
       .map((d) => d.name),
   )
-}
-
-/** Drops rolled-back skills from the upstream lock so it stays consistent with the folders. */
-function dropSkillsLockEntries(cwd: string, skills: readonly string[]): void {
-  if (skills.length === 0) return
-  const path = join(cwd, 'skills-lock.json')
-  if (!existsSync(path)) return
-  try {
-    const raw = JSON.parse(readFileSync(path, 'utf8')) as { skills?: Record<string, unknown> }
-    if (!isWritableSkillsLock(raw)) return
-    if (typeof raw.skills !== 'object' || raw.skills === null) return
-    for (const skill of skills) delete raw.skills[skill]
-    writeFileSync(path, `${JSON.stringify(raw, null, 2)}\n`)
-  } catch {
-    // An unreadable upstream lock is left as found; the folders themselves are already gone.
-  }
 }
 
 /** The author's set-lock at its derived location, or undefined when none is published there. */

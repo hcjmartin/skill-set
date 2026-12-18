@@ -1,83 +1,50 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Result } from './errors.ts'
-import { isKnownSkillsLockVersion, parseSkillsLock, type SkillsLock } from './lock.ts'
+import { isNewerSkillsLockVersion, newerSkillsLockError, parseSkillsLock, SKILLS_LOCK_VERSIONS, type SkillsLock } from './lock.ts'
 
 export const SKILLS_LOCK_FILE = 'skills-lock.json'
 
-export interface ProjectSkillsLock {
-  /** undefined when the project has no skills-lock.json. */
-  version: number | undefined
-  /** False for a version newer than this release reads: never write to it. */
-  writable: boolean
-  skills: SkillsLock['skills']
-}
-
-let noticeSink: ((line: string) => void) | undefined
-let noticed = false
-
-/** Routes the once-per-run newer-lock warning; returns a function that detaches it. */
-export function setSkillsLockNoticeSink(sink: (line: string) => void): () => void {
-  noticeSink = sink
-  noticed = false
-  return () => {
-    noticeSink = undefined
-    noticed = false
-  }
-}
-
-function noticeNewerVersion(version: number): void {
-  if (noticed) return
-  noticed = true
-  noticeSink?.(
-    `warning: skills-lock.json is version ${version}, newer than this skill-set reads. skill-set will not change that file; update skill-set to keep it in step.`,
-  )
-}
-
-export function readProjectSkillsLock(cwd: string): Result<ProjectSkillsLock> {
+/** The project lock's entries; empty when the project has no skills-lock.json. */
+export function readProjectSkillsLock(cwd: string): Result<SkillsLock['skills']> {
   const path = join(cwd, SKILLS_LOCK_FILE)
-  if (!existsSync(path)) return { ok: true, data: { version: undefined, writable: true, skills: {} } }
+  if (!existsSync(path)) return { ok: true, data: {} }
   const parsed = parseSkillsLock(readFileSync(path, 'utf8'), { filename: SKILLS_LOCK_FILE })
-  if (!parsed.ok) return parsed
-  const writable = isKnownSkillsLockVersion(parsed.data.version)
-  if (!writable) noticeNewerVersion(parsed.data.version)
-  return { ok: true, data: { version: parsed.data.version, writable, skills: parsed.data.skills } }
+  return parsed.ok ? { ok: true, data: parsed.data.skills } : parsed
 }
 
-/** True unless the project lock declares a version this release must not write. */
-export function isWritableSkillsLock(raw: unknown): boolean {
-  const version = (raw as { version?: unknown } | null)?.version
-  return typeof version === 'number' && isKnownSkillsLockVersion(version)
-}
-
-export interface SkillsLockGuard {
-  /** The lock's version when it is newer than this release reads; upstream must not write it. */
-  readonly newer: number | undefined
-  /** Restores the original bytes only for an unknown lock version. */
-  restore(): void
-}
-
-/** Brackets one upstream spawn, preserving an unknown lock version byte-for-byte. */
-export function guardSkillsLock(cwd: string): SkillsLockGuard {
-  const path = join(cwd, SKILLS_LOCK_FILE)
-  if (!existsSync(path)) return { newer: undefined, restore() {} }
-  const bytes = readFileSync(path)
-  let before: { version?: unknown; skills?: unknown }
+/**
+ * Stops on a project lock newer than this release supports. Every command that uses the lock calls
+ * this before it spawns or writes anything. Only the version is judged: a missing or malformed lock
+ * passes, and is reported where the lock is read.
+ */
+export function refuseNewerSkillsLock(cwd: string, outcome?: string): Result<void> {
+  let version: unknown
   try {
-    before = JSON.parse(bytes.toString('utf8')) as typeof before
+    version = (JSON.parse(readFileSync(join(cwd, SKILLS_LOCK_FILE), 'utf8')) as { version?: unknown } | null)?.version
   } catch {
-    return { newer: undefined, restore() {} }
+    return { ok: true, data: undefined }
   }
-  const version = before?.version
-  if (typeof version !== 'number') return { newer: undefined, restore() {} }
+  if (!isNewerSkillsLockVersion(version)) return { ok: true, data: undefined }
+  return { ok: false, error: newerSkillsLockError(version, SKILLS_LOCK_FILE, outcome) }
+}
 
-  if (!isKnownSkillsLockVersion(version)) {
-    return {
-      newer: version,
-      restore() {
-        if (!existsSync(path) || !readFileSync(path).equals(bytes)) writeFileSync(path, bytes)
-      },
+/** Best-effort cleanup. Only edit the same supported lock we inspected. */
+export function dropSkillsLockEntries(cwd: string, skills: readonly string[]): Result<void> {
+  const path = join(cwd, SKILLS_LOCK_FILE)
+  try {
+    const raw = JSON.parse(readFileSync(path, 'utf8')) as { version?: number; skills?: Record<string, unknown> }
+    if (isNewerSkillsLockVersion(raw.version)) {
+      return { ok: false, error: newerSkillsLockError(raw.version, SKILLS_LOCK_FILE, 'Cleanup stopped. Earlier changes may remain.') }
     }
+    if (raw.version === undefined || !SKILLS_LOCK_VERSIONS.includes(raw.version)) return { ok: true, data: undefined }
+    const entries = raw.skills
+    if (entries && typeof entries === 'object' && !Array.isArray(entries) && skills.some((key) => Object.hasOwn(entries, key))) {
+      for (const key of skills) delete entries[key]
+      writeFileSync(path, `${JSON.stringify(raw, null, 2)}\n`)
+    }
+  } catch {
+    // Missing, malformed or inaccessible locks cannot be cleaned up.
   }
-  return { newer: undefined, restore() {} }
+  return { ok: true, data: undefined }
 }

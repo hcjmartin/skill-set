@@ -2,6 +2,7 @@ import { ErrorCodes, SkillSetError } from '../errors.ts'
 import { LOCK_SUFFIX } from '../lock.ts'
 import { loadLockIfPresent, loadManifest, SETS_DIR, writeIndex, writeSetPage } from '../project.ts'
 import { buildUpdateInvocation, locateMember, restoreSetsDir, runUpstream, SETS_DIR_RESTORED_NOTICE, snapshotSetsDir } from '../resolver.ts'
+import { refuseNewerSkillsLock } from '../skills-lock.ts'
 import { lockSet } from './lock.ts'
 import { formatInvocation, plural, splitFlags, usageError, type CommandContext, type CommandResult } from './context.ts'
 
@@ -12,6 +13,9 @@ export async function cmdUpdate(args: string[], ctx: CommandContext): Promise<Co
   if (!split.ok) return split
   const [name, ...extra] = split.data.positionals
   if (name === undefined || extra.length > 0) return usageError('update takes exactly one set name', UPDATE_USAGE)
+
+  const supported = refuseNewerSkillsLock(ctx.cwd)
+  if (!supported.ok) return supported
 
   const manifest = loadManifest(ctx.cwd, name)
   if (!manifest.ok) return manifest

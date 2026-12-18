@@ -166,23 +166,15 @@ describe('parseSkillsLock — upstream adapter', () => {
     expect(result.data.skills.migrated!.computedHash).toBe('')
   })
 
-  it('reads the needed fields of a newer version whose entries still carry them', () => {
-    const result = parseSkillsLock(JSON.stringify({ ...upstream, version: 3 }))
-    expect(result.ok, result.ok ? '' : result.error.message).toBe(true)
-    if (!result.ok) return
-    expect(result.data.version).toBe(3)
-    expect(result.data.skills['find-skills']).toMatchObject({ source: 'vercel-labs/agent-skills', ref: 'main' })
-  })
-
-  it('fails a newer version naming the skill whose needed field is missing or reshaped', () => {
-    const lock = { version: 3, skills: { ok: upstream.skills['find-skills'], 'odd-one': { source: { url: 'x' }, computedHash: 'h' } } }
-    const result = parseSkillsLock(JSON.stringify(lock))
-    expect(result.ok).toBe(false)
-    if (result.ok) return
-    expect(result.error.code).toBe(ErrorCodes.INVALID_LOCK)
-    expect(result.error.message).toContain('"odd-one"')
-    expect(result.error.data).toMatchObject({ version: 3, skill: 'odd-one', fields: ['source', 'sourceType'] })
-    expect(result.error.hint).toContain('Update skill-set')
+  it('refuses a newer version whatever its entries look like, naming both versions', () => {
+    for (const skills of [upstream.skills, { odd: { origin: 1 } }, undefined]) {
+      const result = parseSkillsLock(JSON.stringify({ version: 3, skills }))
+      expect(result.ok).toBe(false)
+      if (result.ok) continue
+      expect(result.error.code).toBe(ErrorCodes.LOCK_VERSION)
+      expect(result.error.data).toEqual({ found: 3, supported: [1, 2] })
+      expect(result.error.hint).toContain('Update skill-set')
+    }
   })
 
   it('fails loudly on a missing or non-numeric version — never wipes', () => {

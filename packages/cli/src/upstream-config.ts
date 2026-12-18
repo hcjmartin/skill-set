@@ -71,7 +71,7 @@ export function lockfileOffError(source: string, files: UpstreamConfigFiles): Sk
     ErrorCodes.LOCKFILE_OFF,
     `Your skills config turns the lockfile off (lockfile: false in ${where}), so skill-set cannot keep skills-lock.json up to date. Stopped before changing any skills.`,
     {
-      hint: `Remove the "lockfile: false" line from ${where}, or set it to true, then run the command again. skill-set does not edit that file.`,
+      hint: `Remove the "lockfile: false" line from ${where}, or set it to true, then run the command again. To skip your skills config for one run, set SKILLS_NO_CONFIG=1. skill-set does not edit that file.`,
       data: { source, ...(path === undefined ? {} : { path }) },
     },
   )

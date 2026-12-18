@@ -1,15 +1,19 @@
 import { createHash } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { ErrorCodes } from '../src/errors.ts'
 import { specFolderHash } from '../src/hash.ts'
-import { SETS_DIR, setPaths } from '../src/project.ts'
-import { buildAddInvocation, buildRemoveInvocation, buildUpdateInvocation, runUpstream, SKILLS_DIR, type CommandRunner } from '../src/resolver.ts'
+import { setPaths } from '../src/project.ts'
+import { buildAddInvocation, buildListInvocation, buildRemoveInvocation, buildUpdateInvocation, runUpstream, SKILLS_DIR, type CommandRunner } from '../src/resolver.ts'
 import { run } from '../src/run.ts'
 import { installedSkillName } from '../src/skill-name.ts'
-import type { Writer } from '../src/ui.ts'
+import { cmdAdd } from '../src/commands/add.ts'
+import { cmdInit } from '../src/commands/init.ts'
+import { cmdShare } from '../src/commands/share.ts'
+import { cmdRemove } from '../src/commands/remove.ts'
+import { createUi, type Writer } from '../src/ui.ts'
 
 vi.mock('node:fs', async (importOriginal) => {
   const fs = await importOriginal<typeof import('node:fs')>()
@@ -17,7 +21,7 @@ vi.mock('node:fs', async (importOriginal) => {
 })
 
 // The fake below models the lock behaviour of the pinned skills@1.11.0 (read v1 and v2, always
-// write v2, refuse anything newer unless --no-lockfile) and of skills@1.7.0 (v1 only).
+// write v2, refuse anything newer) and of skills@1.7.0 (v1 only).
 // Hash stand-ins only model the change of recipe; the compat suite checks real upstream hashes.
 
 type Entry = Record<string, unknown>
@@ -65,7 +69,6 @@ function upstream(version: '1.11.0' | '1.7.0'): Upstream {
   const runner: CommandRunner = async (command, args, opts) => {
     calls.push([command, ...args])
     const cwd = opts!.cwd!
-    const noLockfile = args.includes('--no-lockfile')
     const verb = args[2]
 
     // Upstream readLocalLock.
@@ -92,7 +95,7 @@ function upstream(version: '1.11.0' | '1.7.0'): Upstream {
 
     if (verb === 'add') {
       if (args.includes('--list')) return { ok: true, data: { exitCode: 0, stdout: '◇ Found 1 skill\n', stderr: '' } }
-      const lock = noLockfile ? undefined : read()
+      const lock = read()
       if (typeof lock === 'string') return fail(lock)
       const sourceArg = args[3]!
       const at = sourceArg.lastIndexOf('#')
@@ -101,17 +104,15 @@ function upstream(version: '1.11.0' | '1.7.0'): Upstream {
       const flag = args.indexOf('--skill')
       const skill = flag === -1 ? source.split('/').pop()! : args[flag + 1]!
       writeSkill(cwd, skill)
-      if (lock !== undefined) {
-        lock.skills[skill] = {
-          source,
-          ...(ref === undefined ? {} : { ref }),
-          ...(version === '1.7.0' ? {} : { commit: 'c'.repeat(40), computedHashScope: 'folder' }),
-          skillPath: `skills/${skill}/SKILL.md`,
-          sourceType: 'github',
-          computedHash: hashOf(folderOf(cwd, skill)),
-        }
-        write(lock)
+      lock.skills[skill] = {
+        source,
+        ...(ref === undefined ? {} : { ref }),
+        ...(version === '1.7.0' ? {} : { commit: 'c'.repeat(40), computedHashScope: 'folder' }),
+        skillPath: `skills/${skill}/SKILL.md`,
+        sourceType: 'github',
+        computedHash: hashOf(folderOf(cwd, skill)),
       }
+      write(lock)
       const result = [{ name: skill, status: 'installed', source, ref: ref ?? null, security: null }]
       return { ok: true, data: { exitCode: 0, stdout: JSON.stringify(result), stderr: '' } }
     }
@@ -165,13 +166,11 @@ describe('a version 2 skills-lock.json written by the latest upstream', () => {
 
     expect(code, err).toBe(0)
     expect(out).toContain('2 installed, 0 skipped, 0 failed')
-    expect(err).not.toContain('newer than this skill-set reads')
     const lock = readLock(cwd)
     expect(lock.version).toBe(2)
     expect(lock.skills.existing).toEqual(existing)
     expect(Object.keys(lock.skills).sort()).toEqual(['alpha', 'beta-repo', 'existing'])
     expect(lock.skills.alpha).toMatchObject({ commit: 'c'.repeat(40), source: 'hcjmartin/alpha-repo' })
-    expect(up.calls.every((c) => !c.includes('--no-lockfile'))).toBe(true)
   })
 })
 
@@ -227,84 +226,180 @@ describe('a version 1 skills-lock.json', () => {
   })
 })
 
-describe('a skills-lock.json version newer than skill-set reads', () => {
-  const v3 = (skills: Record<string, Entry>): string =>
-    `${JSON.stringify({ version: 3, generatedBy: 'skills@9.0.0', skills }, null, 2)}\n`
+describe('a skills-lock.json newer than skill-set supports', () => {
+  const v3 = `${JSON.stringify({ version: 3, generatedBy: 'skills@9.0.0', skills: { alpha: { origin: { url: 'x' } } } }, null, 2)}\n`
 
-  it('still installs, warns once, and leaves the file byte-for-byte unchanged', async () => {
+  /** Every file in the project by path, so "nothing changed" covers the lock, the skills and the set files. */
+  function snapshot(dir: string): Record<string, string> {
+    const files = readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile())
+    return Object.fromEntries(files.map((e) => [join(e.parentPath, e.name), readFileSync(join(e.parentPath, e.name), 'base64')]))
+  }
+
+  /** A project with an installed, locked set whose project lock a newer skills CLI then rewrote. */
+  async function installed(): Promise<{ cwd: string; up: Upstream; before: Record<string, string> }> {
     const cwd = project()
-    const original = v3({ other: { source: 'a/b', sourceType: 'github', computedHash: 'x', integrity: { algo: 'sha512' } } })
-    writeFileSync(lockPath(cwd), original)
     const up = upstream('1.11.0')
-    await cli(cwd, up, ['init', 'kit', 'hcjmartin/alpha-repo@alpha', 'hcjmartin/beta-repo#v1.0.0'])
+    await cli(cwd, up, ['init', 'kit', 'hcjmartin/alpha-repo@alpha'])
+    expect((await cli(cwd, up, ['install', 'kit'])).code).toBe(0)
+    expect((await cli(cwd, up, ['lock', 'kit'])).code).toBe(0)
+    writeFileSync(lockPath(cwd), v3)
+    writeFileSync(
+      join(cwd, 'other.skill-set.json'),
+      JSON.stringify({ name: 'other', version: '1.0.0', skills: ['hcjmartin/beta-repo@beta'] }),
+    )
+    up.calls.length = 0
+    return { cwd, up, before: snapshot(cwd) }
+  }
 
-    const { code, out, err } = await cli(cwd, up, ['install', 'kit'])
+  // `add` reads its manifest from the project directory; every other command names the installed set.
+  const affected: Array<[string, (cwd: string) => string[]]> = [
+    ['add', (cwd) => ['add', join(cwd, 'other.skill-set.json')]],
+    ['add --dry-run', (cwd) => ['add', join(cwd, 'other.skill-set.json'), '--dry-run']],
+    ['install', () => ['install', 'kit']],
+    ['install --dry-run', () => ['install', 'kit', '--dry-run']],
+    ['install -- --no-lockfile', () => ['install', 'kit', '--', '--no-lockfile']],
+    ['update', () => ['update', 'kit']],
+    ['remove', () => ['remove', 'kit']],
+    ['lock', () => ['lock', 'kit']],
+    ['verify', () => ['verify', 'kit']],
+    ['verify --frozen, every set', () => ['verify', '--frozen']],
+    ['share', () => ['share', 'kit']],
+    ['share --manifest', (cwd) => ['share', '--manifest', join(cwd, 'other.skill-set.json')]],
+    ['build', () => ['build']],
+    ['build --lock', () => ['build', 'kit', '--lock']],
+    ['init, accepting the install', () => ['init', 'fresh', 'hcjmartin/beta-repo@beta']],
+  ]
+
+  it.each(affected)('%s stops before spawning or changing anything', async (_name, argv) => {
+    const { cwd, up, before } = await installed()
+
+    const { code, out } = await cli(cwd, up, ['--json', '--yes', ...argv(cwd)])
+
+    expect(code).toBe(1)
+    const { ok, error } = JSON.parse(out) as { ok: boolean; error: { code: string; message: string; hint: string; data: unknown } }
+    expect(ok).toBe(false)
+    expect(error.code).toBe(ErrorCodes.LOCK_VERSION)
+    expect(error.data).toEqual({ found: 3, supported: [1, 2] })
+    expect(error.message).toContain('skills-lock.json is version 3')
+    expect(error.message).toContain('up to 2')
+    expect(error.message).toContain('Nothing was changed')
+    expect(error.hint).toContain('Update skill-set')
+    expect(up.calls).toEqual([])
+    expect(snapshot(cwd)).toEqual(before)
+  })
+
+  const refusal = { ok: false, error: { code: ErrorCodes.LOCK_VERSION, data: { found: 3, supported: [1, 2] } } }
+
+  it.each(['add', 'init', 'share', 'remove set only', 'remove with skills'] as const)('stops %s when the lock changes during confirmation', async (action) => {
+    const { cwd, up } = await installed()
+    writeFileSync(lockPath(cwd), JSON.stringify({ version: 2, skills: { alpha: {
+      source: 'hcjmartin/alpha-repo', sourceType: 'github', computedHash: 'a'.repeat(64),
+    } } }))
+    const before = snapshot(cwd)
+    const ui = createUi({ yes: false, json: true })
+    let prompts = 0
+    ui.confirm = async () => {
+      prompts++
+      if (!action.startsWith('remove') || prompts === 2) writeFileSync(lockPath(cwd), v3)
+      return { ok: true, data: prompts === 1 || action === 'remove with skills' }
+    }
+    const ctx = { cwd, ui, runner: up.runner, passthrough: [], dryRun: false }
+    const commands = {
+      add: () => cmdAdd([join(cwd, 'other.skill-set.json')], ctx),
+      init: () => cmdInit(['fresh', 'a/b@beta'], ctx),
+      share: () => cmdShare(['kit'], ctx),
+      'remove set only': () => cmdRemove(['kit'], ctx),
+      'remove with skills': () => cmdRemove(['kit'], ctx),
+    }
+    const result = await commands[action]()
+    expect(result).toMatchObject(refusal)
+    expect(up.calls).toEqual([])
+    expect(snapshot(cwd)).toEqual({ ...before, [lockPath(cwd)]: Buffer.from(v3).toString('base64') })
+  })
+
+  it('leaves the newer project lock and installed files intact when staged verification fails', async () => {
+    const cwd = project()
+    const up = upstream('1.11.0')
+    writeSkill(cwd, 'alpha')
+    const source = join(cwd, 'kit.skill-set.json')
+    writeFileSync(source, JSON.stringify({ name: 'kit', version: '1.0.0', skills: ['a/repo@alpha', 'b/repo@beta'] }))
+    const replacement = JSON.stringify({ version: 3, skills: { beta: { future: true } } })
+    let before: Record<string, string> | undefined
+    const runner: CommandRunner = async (command, args, opts) => {
+      if (opts?.cwd === cwd) return up.runner(command, args, opts)
+      writeFileSync(lockPath(cwd), replacement)
+      before = snapshot(cwd)
+      return { ok: true, data: { exitCode: 1, stdout: '', stderr: 'staging failed' } }
+    }
+    const result = await cli(cwd, { runner, calls: up.calls }, ['--json', '--yes', 'add', source, '--hash', 'sha256:' + '0'.repeat(64)])
+    expect(JSON.parse(result.out)).toMatchObject(refusal)
+    expect(result.out).not.toContain('Nothing was changed')
+    expect(existsSync(folderOf(cwd, 'beta'))).toBe(true)
+    expect(snapshot(cwd)).toEqual(before)
+  })
+
+  it('prints the message and the fix once for humans', async () => {
+    const { cwd, up } = await installed()
+    const { code, err } = await cli(cwd, up, ['install', 'kit'])
+    expect(code).toBe(1)
+    expect(err.split('skills-lock.json is version 3')).toHaveLength(2)
+    expect(err).toContain('Update skill-set')
+  })
+
+  it('add stops before it fetches the manifest', async () => {
+    const { cwd, up } = await installed()
+    const fetched: string[] = []
+    const sink: Writer = { write: () => true }
+    const code = await run(['add', 'https://skill-sets.md/sets/other', '--yes'], {
+      cwd,
+      runner: up.runner,
+      interactive: false,
+      stdout: sink,
+      stderr: sink,
+      fetcher: async (url) => {
+        fetched.push(url)
+        return { ok: true, data: '' }
+      },
+    })
+    expect(code).toBe(1)
+    expect(fetched).toEqual([])
+  })
+
+  it('init still creates a set when the install is not accepted', async () => {
+    const cwd = project()
+    writeFileSync(lockPath(cwd), v3)
+    const up = upstream('1.11.0')
+
+    const { code, err } = await cli(cwd, up, ['init', 'kit', 'hcjmartin/alpha-repo@alpha'])
 
     expect(code, err).toBe(0)
-    expect(out).toContain('2 installed, 0 skipped, 0 failed')
-    expect(err.split('newer than this skill-set reads').length - 1).toBe(1)
-    expect(readFileSync(lockPath(cwd), 'utf8')).toBe(original)
-    expect(existsSync(folderOf(cwd, 'alpha'))).toBe(true)
-    expect(existsSync(folderOf(cwd, 'beta-repo'))).toBe(true)
-    const adds = up.calls.filter((c) => c[3] === 'add' && !c.includes('--list'))
-    expect(adds).toHaveLength(2)
-    expect(adds.every((c) => c.includes('--no-lockfile'))).toBe(true)
+    expect(existsSync(setPaths(cwd, 'kit').manifest)).toBe(true)
+    expect(up.calls).toEqual([])
+    expect(readFileSync(lockPath(cwd), 'utf8')).toBe(v3)
   })
 
-  it('refuses update and remove of skills before running anything, and changes nothing', async () => {
-    const cwd = project()
-    const up = upstream('1.11.0')
-    await cli(cwd, up, ['init', 'kit', 'hcjmartin/alpha-repo@alpha'])
-    await cli(cwd, up, ['install', 'kit'])
-    const original = v3({ alpha: { source: 'hcjmartin/alpha-repo', sourceType: 'github', computedHash: 'x' } })
-    writeFileSync(lockPath(cwd), original)
-    const spawns = up.calls.length
+  it.each([['init --dry-run', ['init', 'kit', 'a/b@c', '--dry-run']], ['build with no sets', ['build']], ['verify with no sets', ['verify']], ['trust --list', ['trust', '--list']], ['report', ['report', '--security']]])(
+    '%s does not use the lock and still works',
+    async (_name, argv) => {
+      const cwd = project()
+      writeFileSync(lockPath(cwd), v3)
+      const { code, err } = await cli(cwd, upstream('1.11.0'), argv)
+      expect(code, err).toBe(0)
+      expect(readFileSync(lockPath(cwd), 'utf8')).toBe(v3)
+    },
+  )
 
-    const updated = await cli(cwd, up, ['update', 'kit', '--yes', '--json'])
-    expect(updated.code).not.toBe(0)
-    expect(JSON.parse(updated.out)).toMatchObject({ ok: false, error: { code: ErrorCodes.LOCK_VERSION } })
-
-    const removed = await cli(cwd, up, ['remove', 'kit', '--yes'])
-    expect(removed.code).not.toBe(0)
-    expect(removed.err).toContain('skills-lock.json is version 3')
-    expect(removed.err).toContain('The set "kit" was not removed')
-    expect(existsSync(join(cwd, SETS_DIR, 'kit'))).toBe(true)
-
-    expect(up.calls.length).toBe(spawns)
-    expect(readFileSync(lockPath(cwd), 'utf8')).toBe(original)
-  })
-
-  it('remove prints no "running:" line when it refuses a version 3 lock', async () => {
-    const cwd = project()
-    const up = upstream('1.11.0')
-    await cli(cwd, up, ['init', 'kit', 'hcjmartin/alpha-repo@alpha'])
-    await cli(cwd, up, ['install', 'kit'])
-    writeFileSync(lockPath(cwd), v3({ alpha: { source: 'hcjmartin/alpha-repo', sourceType: 'github', computedHash: 'x' } }))
-
-    const removed = await cli(cwd, up, ['remove', 'kit', '--yes'])
-
-    expect(removed.code).not.toBe(0)
-    expect(removed.out).toContain('cleanup command on approval')
-    expect(removed.out).not.toContain('running:')
-  })
-
-  it('fails clearly, naming the skill, when an entry lacks a field skill-set needs', async () => {
-    const cwd = project()
-    const original = v3({ 'broken-skill': { source: 'a/b', computedHash: 'x' } })
-    writeFileSync(lockPath(cwd), original)
-    const up = upstream('1.11.0')
-    await cli(cwd, up, ['init', 'kit', 'hcjmartin/alpha-repo@alpha'])
-
-    const { code, out } = await cli(cwd, up, ['install', 'kit', '--json'])
-
-    expect(code).not.toBe(0)
-    const envelope = JSON.parse(out) as { ok: boolean; error: { message: string; hint?: string } }
-    expect(envelope.ok).toBe(false)
-    expect(envelope.error.message).toContain('records skill "broken-skill" without a usable "sourceType"')
-    expect(envelope.error.hint).toContain('Update skill-set')
-    expect(up.calls.filter((c) => c[3] === 'add')).toHaveLength(0)
-    expect(readFileSync(lockPath(cwd), 'utf8')).toBe(original)
-  })
+  it.each([buildAddInvocation('a/b@c'), buildListInvocation('a/b'), buildUpdateInvocation(['c']), buildRemoveInvocation(['c'])])(
+    'no upstream spawn is possible, even for a lock that turns up after the command started ($args)',
+    async (invocation) => {
+      const cwd = project()
+      writeFileSync(lockPath(cwd), v3)
+      const up = upstream('1.11.0')
+      const result = await runUpstream(invocation, { cwd, capture: true, runner: up.runner })
+      expect(result).toMatchObject({ ok: false, error: { code: ErrorCodes.LOCK_VERSION, data: { found: 3 } } })
+      expect(up.calls).toEqual([])
+    },
+  )
 })
 
 describe('mixed history', () => {
@@ -402,34 +497,5 @@ describe('upstream owns known project locks', () => {
     }
     await runUpstream(buildRemoveInvocation(['alpha']), { cwd, capture: true, runner })
     expect(existsSync(lockPath(cwd))).toBe(false)
-  })
-})
-
-describe('unknown-version byte restoration', () => {
-  it.each(['changed', 'deleted'])('restores the original bytes when upstream leaves the file %s', async (action) => {
-    const cwd = project()
-    const original = '{ "version": 3, "future": true, "skills": {} }\n\n'
-    writeFileSync(lockPath(cwd), original)
-    const runner: CommandRunner = async (_command, args) => {
-      expect(args).toContain('--no-lockfile')
-      if (action === 'changed') writeFileSync(lockPath(cwd), '{"version":2,"skills":{}}')
-      else rmSync(lockPath(cwd))
-      return { ok: true, data: { exitCode: 1, stdout: '', stderr: 'upstream failed' } }
-    }
-    const result = await runUpstream(buildAddInvocation('hcjmartin/alpha-repo@alpha'), { cwd, capture: true, runner })
-    expect(result).toMatchObject({ ok: true, data: { exitCode: 1, stderr: 'upstream failed' } })
-    expect(readFileSync(lockPath(cwd), 'utf8')).toBe(original)
-  })
-
-  it('does not mask the original exception if restoring the newer lock fails', async () => {
-    const cwd = project()
-    writeFileSync(lockPath(cwd), '{"version":3,"skills":{}}')
-    const original = new Error('original upstream error')
-    const runner: CommandRunner = async () => {
-      // Removing the parent makes the restore write fail with ENOENT.
-      rmSync(cwd, { recursive: true })
-      throw original
-    }
-    await expect(runUpstream(buildAddInvocation('hcjmartin/alpha-repo@alpha'), { cwd, capture: true, runner })).rejects.toBe(original)
   })
 })

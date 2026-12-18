@@ -156,8 +156,21 @@ export function serializeSetLock(lock: SetLock): string {
 /** Upstream lock versions read and written in place: v1 (skills ≤1.7) and v2 (skills 1.8+). */
 export const SKILLS_LOCK_VERSIONS: readonly number[] = [1, 2]
 
-export function isKnownSkillsLockVersion(version: number): boolean {
-  return SKILLS_LOCK_VERSIONS.includes(version)
+const MAX_SKILLS_LOCK_VERSION = Math.max(...SKILLS_LOCK_VERSIONS)
+
+export function isNewerSkillsLockVersion(version: unknown): version is number {
+  return typeof version === 'number' && version > MAX_SKILLS_LOCK_VERSION
+}
+
+export function newerSkillsLockError(version: number, context: string, outcome = 'Nothing was changed.'): SkillSetError {
+  return new SkillSetError(
+    ErrorCodes.LOCK_VERSION,
+    `${context} is version ${version}, but this skill-set supports versions up to ${MAX_SKILLS_LOCK_VERSION}. ${outcome}`,
+    {
+      hint: 'Update skill-set to the latest release, then run the command again.',
+      data: { found: version, supported: SKILLS_LOCK_VERSIONS },
+    },
+  )
 }
 
 // The fields skill-set reads. v1 and v2 entries share them; v2 adds commit, computedHashScope,
@@ -178,9 +191,8 @@ const skillsLockSchema = z.looseObject({
 export type SkillsLock = z.infer<typeof skillsLockSchema>
 
 /**
- * Read-only adapter for the upstream `skills-lock.json`. Versions 1 and 2 are read as is. A newer
- * version is read leniently: only the fields skill-set needs are checked, and the caller must
- * never write the file. Never wipes on mismatch.
+ * Read-only adapter for the upstream `skills-lock.json`. Versions 1 and 2 are read as is; any
+ * other version is refused. Never wipes on mismatch.
  */
 export function parseSkillsLock(text: string, opts?: { filename?: string }): Result<SkillsLock> {
   const context = opts?.filename ?? 'skills-lock.json'
@@ -190,6 +202,7 @@ export function parseSkillsLock(text: string, opts?: { filename?: string }): Res
   const raw = json.data as Record<string, unknown> | null
   if (raw !== null && typeof raw === 'object' && !Array.isArray(raw)) {
     const version = raw.version
+    if (isNewerSkillsLockVersion(version)) return { ok: false, error: newerSkillsLockError(version, context) }
     if (typeof version !== 'number' || !Number.isInteger(version) || version < 1) {
       return fail(
         ErrorCodes.LOCK_VERSION,
@@ -200,7 +213,6 @@ export function parseSkillsLock(text: string, opts?: { filename?: string }): Res
         },
       )
     }
-    if (!isKnownSkillsLockVersion(version)) return parseNewerSkillsLock(raw, version, context)
   }
 
   const parsed = skillsLockSchema.safeParse(json.data)
@@ -211,35 +223,6 @@ export function parseSkillsLock(text: string, opts?: { filename?: string }): Res
     })
   }
   return { ok: true, data: parsed.data }
-}
-
-/** A lock from a newer upstream: each entry must still carry the fields skill-set reads, in the same shape. */
-function parseNewerSkillsLock(raw: Record<string, unknown>, version: number, context: string): Result<SkillsLock> {
-  const hint = 'Update skill-set to the latest release. The file was left untouched.'
-  const skills = raw.skills
-  if (typeof skills !== 'object' || skills === null || Array.isArray(skills)) {
-    return fail(ErrorCodes.INVALID_LOCK, `${context} (version ${version}) has no "skills" object that this skill-set can read`, {
-      hint,
-      data: { version },
-    })
-  }
-  const read: SkillsLock['skills'] = {}
-  for (const [skill, value] of Object.entries(skills)) {
-    const entry = skillsLockEntrySchema.safeParse(value)
-    if (!entry.success) {
-      const fields = [...new Set(entry.error.issues.map((i) => String(i.path[0] ?? '(entry)')))]
-      return fail(
-        ErrorCodes.INVALID_LOCK,
-        `${context} (version ${version}) records skill ${JSON.stringify(skill)} without a usable ${fields.map((f) => `"${f}"`).join(', ')}, which skill-set needs`,
-        {
-          hint: `Update skill-set to the latest release, or remove ${JSON.stringify(skill)} with the skills CLI and add it again. The file was left untouched.`,
-          data: { version, skill, fields },
-        },
-      )
-    }
-    read[skill] = entry.data
-  }
-  return { ok: true, data: { ...raw, version, skills: read } }
 }
 
 function fail(

@@ -12,7 +12,7 @@ import {
   snapshotSetsDir,
 } from '../resolver.ts'
 import { findLockKey, installedSkillName } from '../skill-name.ts'
-import { readProjectSkillsLock } from '../skills-lock.ts'
+import { readProjectSkillsLock, refuseNewerSkillsLock } from '../skills-lock.ts'
 import { formatInvocation, splitFlags, usageError, type CommandContext, type CommandResult } from './context.ts'
 
 export const REMOVE_USAGE = 'skill-set remove <set>'
@@ -34,6 +34,9 @@ export async function cmdRemove(args: string[], ctx: CommandContext): Promise<Co
   if (!split.ok) return split
   const [name, ...extra] = split.data.positionals
   if (name === undefined || extra.length > 0) return usageError('remove takes exactly one set name', REMOVE_USAGE)
+
+  const supported = refuseNewerSkillsLock(ctx.cwd)
+  if (!supported.ok) return supported
 
   const manifest = loadManifest(ctx.cwd, name)
   if (!manifest.ok) return manifest
@@ -101,7 +104,8 @@ export async function cmdRemove(args: string[], ctx: CommandContext): Promise<Co
     if (restoreSetsDir(ctx.cwd, guard)) ctx.ui.out(ctx.ui.style('yellow', SETS_DIR_RESTORED_NOTICE))
     if (!run.ok) {
       failAll(run.error.code, run.error.message)
-      if (run.error.code === ErrorCodes.LOCK_VERSION || run.error.code === ErrorCodes.LOCKFILE_OFF) {
+      if (run.error.code === ErrorCodes.LOCK_VERSION) return run
+      if (run.error.code === ErrorCodes.LOCKFILE_OFF) {
         // Refused before any spawn: nothing was removed.
         return {
           ok: false,
@@ -152,6 +156,9 @@ export async function cmdRemove(args: string[], ctx: CommandContext): Promise<Co
     ctx.ui.out(ctx.ui.style('dim', `  removed skills: ${removable.join(', ')}`))
     for (const m of removing) ctx.ui.progress({ event: 'member:done', ...m })
   }
+
+  const current = refuseNewerSkillsLock(ctx.cwd, removeSkills ? 'The set was kept. Skill cleanup may have completed.' : undefined)
+  if (!current.ok) return current
 
   // Only after all selected cleanup succeeds may the set artifacts and index be mutated.
   const paths = setPaths(ctx.cwd, name)
@@ -213,10 +220,10 @@ function referenceCount(
   const sourceOf = new Map<string, string>()
   const upstream = readProjectSkillsLock(ctx.cwd)
   if (!upstream.ok) return upstream
-  const keys = Object.keys(upstream.data.skills)
+  const keys = Object.keys(upstream.data)
   for (const skill of mine.keys()) {
     const key = findLockKey(keys, skill)
-    const entry = key === undefined ? undefined : upstream.data.skills[key]
+    const entry = key === undefined ? undefined : upstream.data[key]
     if (entry !== undefined) sourceOf.set(skill, entry.source)
   }
 

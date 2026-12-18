@@ -1,5 +1,22 @@
 # @skill-set/cli
 
+## 0.11.3
+
+### Patch Changes
+
+- cbf1d5b: `share`, and the check `add` runs on skills you already have, now use your project's `skills.config.yaml`. If that file turns the lockfile back on, they no longer stop because your global config turns it off.
+
+  skill-set no longer stops you when you pass `--no-config` to `skills` after `--`. The stop message now mentions `SKILLS_NO_CONFIG=1` to skip your config for one run.
+
+- cbf1d5b: skill-set now stops with a clear message when your project's `skills-lock.json` is newer than it supports. No skills or files are changed. Update skill-set to the latest release, then run the command again.
+- b517281: Installs and removals now always stay in your project, even when your `skills` config sets `scope: global`. The project's `skills-lock.json` records the skills as before.
+
+  If your `skills` config turns the lockfile off (`lockfile: false`), skill-set now stops before changing any skills and tells you which file to fix. It never edits that file.
+
+- c2e40f5: `skill-set add` and `skill-set install` work again in projects where a current `npx skills` has written `skills-lock.json`. Before, every member failed with "skills-lock.json has version 2". skill-set now runs `skills@1.11.0`.
+
+  `skills` upgrades an older version 1 lock to version 2 the first time it writes to it, and no skill is dropped from the lock. Once the lock is version 2, everyone on the project should update skill-set, because skill-set 0.11.2 and older cannot read it.
+
 ## 0.11.2
 
 ### Patch Changes

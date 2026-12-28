@@ -1414,6 +1414,39 @@ describe('add — shared-set verification', () => {
     expect('gamma' in upstream.skills).toBe(false)
   })
 
+  it('rollback removes the lock entry by the skill name when it differs from the folder name', async () => {
+    const cwd = project()
+    const fake = fakeSkills(cwd)
+    const manifestPath = join(cwd, 'odd.skill-set.json')
+    writeFileSync(manifestPath, JSON.stringify({ name: 'odd', version: '1.0.0', skills: ['hcjmartin/odd-repo'] }, null, 2))
+    const runner: CommandRunner = async (command, args, opts) => {
+      const runCwd = opts?.cwd ?? cwd
+      if (runCwd === cwd && args[2] === 'add' && !args.includes('--list') && args[3]?.endsWith('/odd-repo')) {
+        const folder = join(cwd, SKILLS_DIR, 'my-odd-skill')
+        mkdirSync(folder, { recursive: true })
+        writeFileSync(join(folder, 'SKILL.md'), '---\nname: My Odd Skill\ndescription: "Does odd things. Use when odd work comes up."\n---\n\nBody.\n')
+        const lockPath = join(cwd, 'skills-lock.json')
+        const lock = existsSync(lockPath)
+          ? (JSON.parse(readFileSync(lockPath, 'utf8')) as { version: number; skills: Record<string, unknown> })
+          : { version: 1, skills: {} }
+        lock.skills['My Odd Skill'] = { source: 'hcjmartin/odd-repo', sourceType: 'github', computedHash: 'f'.repeat(64) }
+        writeFileSync(lockPath, `${JSON.stringify(lock, null, 2)}\n`)
+        return {
+          ok: true,
+          data: { exitCode: 0, stdout: JSON.stringify([{ name: 'My Odd Skill', status: 'installed', security: null }]), stderr: '' },
+        }
+      }
+      return fake.runner(command, args, opts)
+    }
+
+    const { code, err } = await cli(cwd, { ...fake, runner }, ['add', manifestPath, '--hash', `sha256:${'a'.repeat(64)}`, '--yes'])
+    expect(code).toBe(3)
+    expect(err).toContain('Nothing was kept')
+    expect(existsSync(join(cwd, SKILLS_DIR, 'my-odd-skill'))).toBe(false)
+    const upstream = JSON.parse(readFileSync(join(cwd, 'skills-lock.json'), 'utf8')) as { skills: Record<string, unknown> }
+    expect('My Odd Skill' in upstream.skills).toBe(false)
+  })
+
   it('--json reports the verification mismatch structurally with its own error code', async () => {
     const cwd = project()
     const fake = fakeSkills(cwd)

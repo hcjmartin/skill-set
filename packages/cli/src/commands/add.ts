@@ -8,6 +8,7 @@ import { checkLockfileOn, parseLocator, reservedMembers, reservedNameError, SKIL
 import { dropSkillsLockEntries, refuseNewerSkillsLock } from '../skills-lock.ts'
 import { localContentMismatches, removeStagingProject, reportLocalDrift, stageManifestMembers } from '../staging.ts'
 import { CONFIG_DIR_ENV, emptyTrustStore, findTrustedSource, isGithubHost, isTrustedSource, loadTrustStore, sourceScope, trustStorePath, urlOwner, type TrustStore } from '../trust.ts'
+import { readSkillName } from '../frontmatter.ts'
 import { installSet } from './install.ts'
 import { lockSet } from './lock.ts'
 import { formatInvocation, plural, splitFlags, usageError, type CommandContext, type CommandResult } from './context.ts'
@@ -438,7 +439,7 @@ async function verifyReceipt(
   }
 
   if (evaluation.lines.length > 0) {
-    const removed = rollbackAdd(ctx.cwd, name, preFolders)
+    const removed = rollbackAdd(ctx.cwd, name, preFolders, (message) => ctx.ui.warn(message))
     if (!removed.ok) return removed
     return {
       ok: false,
@@ -540,7 +541,7 @@ function verificationCouldNotRun(
   cause: SkillSetError,
   reason: string,
 ): Result<never> {
-  const removed = rollbackAdd(ctx.cwd, name, preFolders)
+  const removed = rollbackAdd(ctx.cwd, name, preFolders, (message) => ctx.ui.warn(message))
   if (!removed.ok) return removed
   const stagingFailure = cause.code === ErrorCodes.INSTALL_FAILED ? cause : undefined
   const explanation = stagingFailure === undefined ? reason + '.' : `${reason}.\n${stagingFailure.message}`
@@ -568,9 +569,14 @@ function mismatchMessage(sidecar: { lock: SetLock; text: string } | undefined): 
  * entries, and the set's own files. Direct file operations on purpose — a rollback must not
  * depend on a network-fetched CLI succeeding. Returns the removed skill folder names.
  */
-function rollbackAdd(cwd: string, name: string, preFolders: ReadonlySet<string>): Result<string[]> {
+function rollbackAdd(
+  cwd: string,
+  name: string,
+  preFolders: ReadonlySet<string>,
+  warn?: (message: string) => void,
+): Result<string[]> {
   const removed = [...listSkillFolders(cwd)].filter((folder) => !preFolders.has(folder)).sort()
-  const cleanup = dropSkillsLockEntries(cwd, removed)
+  const cleanup = dropSkillsLockEntries(cwd, lockKeysForFolders(cwd, removed), warn)
   if (!cleanup.ok) return cleanup
   for (const folder of removed) rmSync(join(cwd, SKILLS_DIR, folder), { recursive: true, force: true })
   const paths = setPaths(cwd, name)
@@ -580,6 +586,24 @@ function rollbackAdd(cwd: string, name: string, preFolders: ReadonlySet<string>)
   if (existsSync(paths.dir) && readdirSync(paths.dir).length === 0) rmSync(paths.dir, { recursive: true, force: true })
   writeIndex(cwd)
   return { ok: true, data: removed }
+}
+
+/**
+ * Lock keys for the removed skill folders. The project lock is keyed by the skill's declared
+ * name, which can differ from its folder name, so both are tried.
+ */
+function lockKeysForFolders(cwd: string, folders: readonly string[]): string[] {
+  const keys = new Set<string>()
+  for (const folder of folders) {
+    keys.add(folder)
+    try {
+      const name = readSkillName(readFileSync(join(cwd, SKILLS_DIR, folder, 'SKILL.md'), 'utf8'))
+      if (name !== undefined && name !== '') keys.add(name)
+    } catch {
+      // No readable SKILL.md: the folder name is the only key to try.
+    }
+  }
+  return [...keys]
 }
 
 /** Installed skill folder names; the sets directory lives inside the skills dir and is never a skill. */

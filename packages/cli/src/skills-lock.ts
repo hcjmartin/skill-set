@@ -29,8 +29,15 @@ export function refuseNewerSkillsLock(cwd: string, outcome?: string): Result<voi
   return { ok: false, error: newerSkillsLockError(version, SKILLS_LOCK_FILE, outcome) }
 }
 
-/** Best-effort cleanup. Only edit the same supported lock we inspected. */
-export function dropSkillsLockEntries(cwd: string, skills: readonly string[]): Result<void> {
+/**
+ * Best-effort cleanup. Only edit the same supported lock we inspected.
+ * `warn` receives a message when a lock file exists but could not be updated.
+ */
+export function dropSkillsLockEntries(
+  cwd: string,
+  skills: readonly string[],
+  warn?: (message: string) => void,
+): Result<void> {
   const path = join(cwd, SKILLS_LOCK_FILE)
   try {
     const raw = JSON.parse(readFileSync(path, 'utf8')) as { version?: number; skills?: Record<string, unknown> }
@@ -45,6 +52,7 @@ export function dropSkillsLockEntries(cwd: string, skills: readonly string[]): R
     }
   } catch {
     // Missing, malformed or inaccessible locks cannot be cleaned up.
+    if (existsSync(path)) warn?.(`Could not update ${SKILLS_LOCK_FILE}; it may still list removed skills.`)
   }
   return { ok: true, data: undefined }
 }

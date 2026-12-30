@@ -208,7 +208,7 @@ export function parseSkillsLock(text: string, opts?: { filename?: string }): Res
         ErrorCodes.LOCK_VERSION,
         `${context} ${describeVersion(version, 'version')}, but this skill-set implementation reads upstream lock versions ${SKILLS_LOCK_VERSIONS.join(' and ')}`,
         {
-          hint: 'Re-run the skills CLI to rewrite it, or fix the "version" field. The file was left untouched.',
+          hint: 'The file was left untouched. Restore it from version control. If you have no good copy, move it aside as a backup and reinstall your skills.',
           data: { ...(typeof version === 'number' ? { found: version } : {}), supported: SKILLS_LOCK_VERSIONS },
         },
       )

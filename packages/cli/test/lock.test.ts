@@ -184,6 +184,9 @@ describe('parseSkillsLock — upstream adapter', () => {
       if (result.ok) continue
       expect(result.error.code).toBe(ErrorCodes.LOCK_VERSION)
       expect(result.error.hint).toContain('left untouched')
+      expect(result.error.hint).toMatch(/restore.*version control/i)
+      expect(result.error.hint).toMatch(/move.*aside.*reinstall/i)
+      expect(result.error.hint).not.toContain('Re-run the skills CLI')
     }
   })
 })
